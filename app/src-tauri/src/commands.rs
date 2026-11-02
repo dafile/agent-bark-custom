@@ -301,6 +301,15 @@ pub struct ConfigPatch {
 struct WidgetPatch {
     enabled: Option<bool>,
     auto_hide: Option<bool>,
+    show_name: Option<bool>,
+    show_state: Option<bool>,
+    show_elapsed: Option<bool>,
+    show_dot: Option<bool>,
+    completed_keep: Option<u32>,
+    completed_dismiss_sec: Option<u64>,
+    bg: Option<String>,
+    bg_opacity: Option<f64>,
+    bg_custom: Option<String>,
 }
 
 impl ConfigPatch {
@@ -323,6 +332,37 @@ impl ConfigPatch {
             }
             if let Some(auto_hide) = value.auto_hide {
                 current.widget.auto_hide = auto_hide;
+            }
+            if let Some(v) = value.show_name {
+                current.widget.show_name = v;
+            }
+            if let Some(v) = value.show_state {
+                current.widget.show_state = v;
+            }
+            if let Some(v) = value.show_elapsed {
+                current.widget.show_elapsed = v;
+            }
+            if let Some(v) = value.show_dot {
+                current.widget.show_dot = v;
+            }
+            if let Some(v) = value.completed_keep {
+                // 上限 20：卡片高度 = 行数 × 26px，再多就不是「悬浮窗」了
+                current.widget.completed_keep = v.min(20);
+            }
+            if let Some(v) = value.completed_dismiss_sec {
+                // 上限 1 小时：更久请用 0（常驻到手动关闭）
+                current.widget.completed_dismiss_sec = v.min(3600);
+            }
+            if let Some(v) = value.bg {
+                // 未知 id 一律落回 auto：样式由前端 widget.ts 的 BG_PRESETS 兑现，
+                // 后端只负责不让脏值进配置（手改 config.json 写错也不至于整份样式失效）
+                current.widget.bg = crate::widget::canon_bg(&v).to_string();
+            }
+            if let Some(v) = value.bg_opacity {
+                current.widget.bg_opacity = crate::widget::clamp_opacity(v);
+            }
+            if let Some(v) = value.bg_custom {
+                current.widget.bg_custom = crate::widget::canon_hex(&v).unwrap_or_else(|| current.widget.bg_custom.clone());
             }
         }
     }
@@ -434,6 +474,79 @@ pub async fn close_widget(webview: Webview, app: AppHandle, state: State<'_, Arc
     crate::widget::sync(&app, &state);
     let _ = app.emit("bark://widget-closed", ());
     Ok(())
+}
+
+// ---- 悬浮窗「已完成」列表的持久化 ----
+//
+// 完成行不再是「几秒后消失的驻留帧」：用户要求跨重启保留，所以它们得落盘。
+// 单独一个文件（不混进 config.json）：
+// - 这是运行时展示状态，不是用户设置。混进 config.json 会让「保存设置」与
+//   「关掉一条通知」互相覆盖（两者来自不同窗口、不同时机）。
+// - 文件读坏了按空处理即可（最坏丢几条历史通知），不能让配置加载跟着失败。
+
+/// 落盘路径：与 config.json 同目录（<config_dir>/agent-bark/widget-completed.json）
+fn widget_completed_path(state: &AppState) -> std::path::PathBuf {
+    state.config_path.with_file_name("widget-completed.json")
+}
+
+/// 读悬浮窗已完成列表（前端启动时拉一次）。文件不存在 / 内容坏了都返回空数组。
+#[tauri::command]
+pub async fn load_widget_completed(
+    webview: Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    require_window(&webview, WIDGET_ONLY)?;
+    let path = widget_completed_path(state.inner());
+    tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let empty = || serde_json::Value::Array(Vec::new());
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty()),
+            Err(e) => return Err(format!("读取悬浮窗已完成列表失败: {e}")),
+        };
+        // 容忍 UTF-8 BOM：PowerShell 的 Set-Content 默认会写 BOM（与 BarkConfig::load 同款）
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(v @ serde_json::Value::Array(_)) => Ok(v),
+            Ok(_) => Ok(empty()),
+            Err(e) => {
+                tracing::warn!("悬浮窗已完成列表解析失败，按空处理: {e}");
+                Ok(empty())
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 写悬浮窗已完成列表（新增 / 手动关闭 / 会话恢复 / 定时到期后由前端全量提交）。
+///
+/// 全量覆盖而不是增量：列表最多十几条，全量写最简单，也不会与另一条增量交错。
+/// 先写临时文件再 rename（同名 rename 在 Windows 上是原子的）。
+#[tauri::command]
+pub async fn save_widget_completed(
+    webview: Webview,
+    state: State<'_, Arc<AppState>>,
+    items: Vec<serde_json::Value>,
+) -> Result<(), String> {
+    require_window(&webview, WIDGET_ONLY)?;
+    let path = widget_completed_path(state.inner());
+    // 上限 50 条：前端本来只留 completed_keep 条，这里再兜一层，防止 IPC 被塞爆盘
+    let mut items = items;
+    items.truncate(50);
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
+        }
+        let body = serde_json::to_vec(&serde_json::Value::Array(items))
+            .map_err(|e| format!("序列化悬浮窗已完成列表失败: {e}"))?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, &body).map_err(|e| format!("写入悬浮窗已完成列表失败: {e}"))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("替换悬浮窗已完成列表失败: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 设置页预览：临时点亮某个流光状态，几秒后自动恢复。

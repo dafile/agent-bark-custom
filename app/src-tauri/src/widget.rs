@@ -38,6 +38,73 @@ struct WidgetInit {
     width: f64,
     pinned: bool,
     auto_hide: bool,
+    /// 显示项 + 完成分栏 + 外观（见 WidgetStyle）
+    style: WidgetStyle,
+}
+
+/// 悬浮窗的显示 / 外观参数：原样下发给前端，Rust 不解释它们。
+///
+/// 为什么不在 Rust 侧决定颜色：配色、渐变、行距全在 widget.html 的 CSS 里，
+/// 后端再存一份就是两处真相；这里只负责把用户的选择带到窗口，并挡住明显非法的值
+/// （canon_bg / clamp_opacity / canon_hex）。
+#[derive(Serialize, Clone)]
+struct WidgetStyle {
+    show_name: bool,
+    show_state: bool,
+    show_elapsed: bool,
+    show_dot: bool,
+    completed_keep: u32,
+    completed_dismiss_sec: u64,
+    bg: String,
+    bg_opacity: f64,
+    bg_custom: String,
+}
+
+/// 合法的背景预设 id（与前端 widget.ts 的 BG_PRESETS 一一对应，改一处要一起改）。
+/// 未知值一律落回 auto（跟随主题）：手改 config.json 写错时卡片仍能正常显示。
+const BG_IDS: &[&str] = &["auto", "white", "black", "gray", "aurora", "sunset", "forest", "custom"];
+
+/// 背景 id 归一（未知 → auto）
+pub fn canon_bg(raw: &str) -> &'static str {
+    let v = raw.trim().to_ascii_lowercase();
+    BG_IDS.iter().copied().find(|id| *id == v).unwrap_or("auto")
+}
+
+/// 不透明度归一：非有限值回落 0.92，其余夹到 0–1。
+///
+/// 允许 0（完全透明）：卡片底色与描边一起消失，只剩图标与状态灯——
+/// 用户要的就是「看不见窗口本身」这一档。低不透明度下文字会读不清，这是使用者的选择。
+pub fn clamp_opacity(raw: f64) -> f64 {
+    if !raw.is_finite() {
+        return 0.92;
+    }
+    raw.clamp(0.0, 1.0)
+}
+
+/// 自定义色归一：接受 #rrggbb 或 rrggbb（大小写无关），输出小写 #rrggbb；
+/// 其它一律 None（调用方保留旧值，不把脏值写进配置）
+pub fn canon_hex(raw: &str) -> Option<String> {
+    let v = raw.trim().trim_start_matches('#');
+    if v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("#{}", v.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
+/// 由配置生成下发用的样式（归一在这里统一做一次，前端拿到的永远是合法值）
+fn style_of(cfg: &WidgetConfig) -> WidgetStyle {
+    WidgetStyle {
+        show_name: cfg.show_name,
+        show_state: cfg.show_state,
+        show_elapsed: cfg.show_elapsed,
+        show_dot: cfg.show_dot,
+        completed_keep: cfg.completed_keep.min(20),
+        completed_dismiss_sec: cfg.completed_dismiss_sec.min(3600),
+        bg: canon_bg(&cfg.bg).to_string(),
+        bg_opacity: clamp_opacity(cfg.bg_opacity),
+        bg_custom: canon_hex(&cfg.bg_custom).unwrap_or_else(|| "#1d1d20".to_string()),
+    }
 }
 
 /// 对齐窗口与配置（配置开关翻转 / 保存配置后调用）：
@@ -64,13 +131,13 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
             }
             return;
         }
-        // 窗口已在：只推配置变化（目前是 auto_hide 热更新），不重建窗口——
+        // 窗口已在：只推配置变化（自动隐藏 + 显示项 / 完成分栏 / 外观），不重建窗口——
         // 重建会闪一下、还会丢右键菜单等前端瞬时状态
-        let auto_hide = read(&state.config).widget.auto_hide;
+        let cfg = read(&state.config).widget.clone();
         let _ = app.emit_to(
             WIDGET_LABEL,
             "bark://widget-config",
-            serde_json::json!({ "auto_hide": auto_hide }),
+            serde_json::json!({ "auto_hide": cfg.auto_hide, "style": style_of(&cfg) }),
         );
     }) {
         tracing::warn!("悬浮窗同步失败（主线程不可用？）: {e}");
@@ -141,6 +208,7 @@ fn create(app: &AppHandle, cfg: &WidgetConfig) -> tauri::Result<()> {
         width: CARD_W,
         pinned: cfg.pinned,
         auto_hide: cfg.auto_hide,
+        style: style_of(cfg),
     })
     .unwrap_or_else(|_| "null".to_string());
 

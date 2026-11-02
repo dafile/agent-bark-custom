@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
-import { api, type BarkConfig } from "../api";
+import { api, WIDGET_BACKGROUNDS, type BarkConfig } from "../api";
 import { toast } from "../toast";
 
-// 悬浮窗设置页：开关类全在这一档（启用 / 自动隐藏），**即点即存**——
-// 后端 save_config 里的 widget::sync 会随即创建 / 销毁 / 热更新悬浮窗，
-// 不设「保存」按钮（按钮保存属于设置页的免打扰时段那类表单）。
+// 悬浮窗设置页：开关类全在这一档，**即点即存**——
+// 后端 save_config 里的 widget::sync 会随即创建 / 销毁 / 热更新悬浮窗（不重建窗口，
+// 直接把 auto_hide + style 推给页面），不设「保存」按钮。
 
 const config = ref<BarkConfig | null>(null);
 const loadError = ref("");
@@ -15,6 +15,27 @@ const loadError = ref("");
 const AUTO_HIDE_TIP =
   "安静时（没有会话、或所有会话都在思考中 / 执行工具）自动隐藏卡片；" +
   "新会话出现时亮一下（任务被接手的回执）；出现「等待确认 / 等待输入 / 任务完成 / 任务失败」时立即弹出，手动中止不弹出";
+
+/**
+ * 显示项的四个开关：全部关掉之后卡片只剩 agent 图标 + 状态灯（「什么都不要文字」就是这一档）。
+ * tip 是给「关掉之后还能不能看出在干什么」的解释，收进感叹号里不占宽度。
+ */
+const SHOW_TOGGLES: { key: "show_name" | "show_state" | "show_elapsed" | "show_dot"; label: string; tip: string }[] = [
+  { key: "show_name", label: "显示名称", tip: "会话名 / 工作区名；关掉后只留 agent 图标" },
+  { key: "show_state", label: "显示状态文字", tip: "思考中 / 执行工具 / 等待确认 / 任务完成…；关掉后只留状态灯" },
+  { key: "show_elapsed", label: "显示已用时", tip: "进行中的行逐秒走，已完成的行定格在完成那一刻" },
+  { key: "show_dot", label: "显示状态灯", tip: "四态圆点：思考（蓝）/ 等待（橙）/ 完成（绿）/ 失败（红）" },
+];
+
+const COMPLETED_KEEP_TIP =
+  "任务完成 / 失败后不立刻消失，沉到卡片底部单独一栏：灯转成完成色、用时长定格。" +
+  "同一个会话重新开跑时，这条通知回迁成进行中的行，用时从 0 重新算。0 = 不保留（完成即消失）";
+const COMPLETED_DISMISS_TIP =
+  "完成通知自动消失的时间；鼠标靠近时行尾的 × 可以立即关掉。0 = 一直留着，只手动关";
+
+const opacityPct = computed(() => Math.round((config.value?.widget.bg_opacity ?? 0.92) * 100));
+
+const BG_TIP = "窗口本身是透明的：卡片底色的不透明度就是「看得见的透明」。渐变预设同样透出桌面";
 
 async function load() {
   loadError.value = "";
@@ -27,9 +48,9 @@ async function load() {
 
 /**
  * 只落盘，结果用右下角 toast 反馈（与设置页 persist 同一套约定）。
- * 只提交刚改的字段；位置、固定状态和其他开关由后端保留当前值。
+ * 只提交刚改的字段；位置、固定状态和其他设置由后端保留当前值。
  */
-async function persist(key: "enabled" | "auto_hide"): Promise<boolean> {
+async function persist(key: keyof Omit<BarkConfig["widget"], "x" | "y" | "pinned">): Promise<boolean> {
   if (!config.value) return false;
   try {
     await api.saveConfig({ widget: { [key]: config.value.widget[key] } });
@@ -41,13 +62,54 @@ async function persist(key: "enabled" | "auto_hide"): Promise<boolean> {
 }
 
 /** 开关类即时保存：失败回滚勾选态，别让界面撒谎 */
-async function toggle(key: "enabled" | "auto_hide", on: boolean) {
+async function toggle(key: keyof Omit<BarkConfig["widget"], "x" | "y" | "pinned">, on: boolean) {
   if (!config.value) return;
-  const before = config.value.widget[key];
-  config.value.widget[key] = on;
-  if (!(await persist(key))) {
-    config.value.widget[key] = before;
-  }
+  const w = config.value.widget;
+  if (typeof w[key] !== "boolean") return;
+  const before = w[key] as boolean;
+  (w[key] as boolean) = on;
+  if (!(await persist(key))) (w[key] as boolean) = before;
+}
+
+/** 数字输入：夹紧到 [min,max] 并立刻回显（输入框里不留一个没存下的数） */
+async function changeNum(key: "completed_keep" | "completed_dismiss_sec", e: Event, min: number, max: number) {
+  const w = config.value?.widget;
+  if (!w) return;
+  const el = e.target as HTMLInputElement;
+  const before = w[key];
+  const raw = Number(el.value);
+  const next = Number.isFinite(raw) ? Math.min(max, Math.max(min, Math.round(raw))) : before;
+  w[key] = next;
+  el.value = String(next);
+  if (next === before) return;
+  if (!(await persist(key))) w[key] = before;
+}
+
+async function setBackground(id: string) {
+  const w = config.value?.widget;
+  if (!w || w.bg === id) return;
+  const before = w.bg;
+  w.bg = id;
+  if (!(await persist("bg"))) w.bg = before;
+}
+
+async function setOpacity(e: Event) {
+  const w = config.value?.widget;
+  if (!w) return;
+  const before = w.bg_opacity;
+  const pct = Number((e.target as HTMLInputElement).value);
+  w.bg_opacity = Number.isFinite(pct) ? Math.min(1, Math.max(0, Math.round(pct) / 100)) : before;
+  if (w.bg_opacity === before) return;
+  if (!(await persist("bg_opacity"))) w.bg_opacity = before;
+}
+
+async function setCustomColor(e: Event) {
+  const w = config.value?.widget;
+  if (!w) return;
+  const before = w.bg_custom;
+  w.bg_custom = (e.target as HTMLInputElement).value;
+  if (w.bg_custom === before) return;
+  if (!(await persist("bg_custom"))) w.bg_custom = before;
 }
 
 // 悬浮窗右键「关闭悬浮窗」时本页可能正开着：同步勾选态，别让界面撒谎
@@ -83,7 +145,7 @@ onUnmounted(() => {
   <div v-if="config">
     <div class="between mb-14">
       <h1 class="page-title">悬浮窗</h1>
-      <span class="hint">开关即时生效，无需保存</span>
+      <span class="hint">设置即时生效，无需保存</span>
     </div>
 
     <!-- 与设置页同一套「开关类设置行」（.setting-row，样式在 style.css） -->
@@ -127,6 +189,147 @@ onUnmounted(() => {
         </label>
       </div>
     </div>
+
+    <div class="group-title">显示内容</div>
+    <div class="card">
+      <div v-for="t in SHOW_TOGGLES" :key="t.key" class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">{{ t.label }}</span>
+            <span v-tooltip="t.tip" class="help-mark" role="img" :aria-label="t.tip">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <label class="switch">
+          <input
+            type="checkbox"
+            :checked="config.widget[t.key]"
+            @change="toggle(t.key, ($event.target as HTMLInputElement).checked)"
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+      <div class="hint mt-12">四项全关 = 只剩 agent 图标与状态灯。</div>
+    </div>
+
+    <div class="group-title">已完成</div>
+    <div class="card">
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">保留条数</span>
+            <span v-tooltip="COMPLETED_KEEP_TIP" class="help-mark" role="img" :aria-label="COMPLETED_KEEP_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <div class="input-group input-tiny">
+          <input
+            type="number"
+            min="0"
+            max="20"
+            :value="config.widget.completed_keep"
+            @change="changeNum('completed_keep', $event, 0, 20)"
+          />
+          <span class="input-unit">条</span>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">自动关闭</span>
+            <span v-tooltip="COMPLETED_DISMISS_TIP" class="help-mark" role="img" :aria-label="COMPLETED_DISMISS_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <div class="input-group input-tiny">
+          <input
+            type="number"
+            min="0"
+            max="3600"
+            step="5"
+            :value="config.widget.completed_dismiss_sec"
+            @change="changeNum('completed_dismiss_sec', $event, 0, 3600)"
+          />
+          <span class="input-unit">秒</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="group-title">外观</div>
+    <div class="card">
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">背景</span>
+            <span v-tooltip="BG_TIP" class="help-mark" role="img" :aria-label="BG_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+      </div>
+      <div class="bg-grid">
+        <button
+          v-for="b in WIDGET_BACKGROUNDS"
+          :key="b.id"
+          type="button"
+          class="bg-opt"
+          :class="{ 'is-active': config.widget.bg === b.id }"
+          :title="b.label"
+          @click="setBackground(b.id)"
+        >
+          <span class="bg-swatch" :style="{ background: b.swatch }"></span>
+          <span class="bg-name">{{ b.label }}</span>
+        </button>
+      </div>
+      <div v-if="config.widget.bg === 'custom'" class="setting-row mt-12">
+        <div class="setting-text">
+          <span class="setting-label">自定义颜色</span>
+        </div>
+        <input
+          type="color"
+          class="color-input"
+          :value="config.widget.bg_custom"
+          @change="setCustomColor($event)"
+        />
+      </div>
+      <div class="setting-row mt-12">
+        <div class="setting-text">
+          <span class="setting-label">不透明度</span>
+          <span class="hint">越低越透，桌面的东西会更明显</span>
+        </div>
+        <div class="opacity-cell">
+          <input
+            type="range"
+            class="opacity-range"
+            min="0"
+            max="100"
+            step="5"
+            :value="opacityPct"
+            @change="setOpacity($event)"
+          />
+          <span class="hint opacity-val">{{ opacityPct }}%</span>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div v-else-if="loadError" class="empty">
@@ -139,4 +342,49 @@ onUnmounted(() => {
 <style scoped>
 /* 自动隐藏行的置灰：跟「启用」总开关联动 */
 .setting-row.is-disabled { opacity: 0.5; }
+
+/* 背景色卡：三列铺满（8 个预设 → 3+3+2），色块本身是「卡片底色的样子」 */
+.bg-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.bg-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: default;
+}
+.bg-opt:hover { border-color: var(--field-border-hover, var(--border)); }
+/* 选中态：品牌色描边 + 文字转正色（不靠色块本身分辨，深浅背景都能看出选中） */
+.bg-opt.is-active { border-color: var(--brand); color: var(--text); box-shadow: var(--focus-ring); }
+.bg-swatch {
+  width: 100%;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+}
+.bg-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+.color-input {
+  width: 48px;
+  height: var(--control-h, 28px);
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2, transparent);
+}
+
+.opacity-cell { display: flex; align-items: center; gap: 8px; }
+.opacity-range { width: 120px; accent-color: var(--brand); }
+.opacity-val { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
 </style>

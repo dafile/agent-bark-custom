@@ -33,6 +33,7 @@ import {
   type NormalizedEvent,
   type SessionRow,
   type SessionStatus,
+  type WidgetCompletedItem,
 } from "./api";
 import { initTheme } from "./theme";
 import { hideRowTip, scheduleRowTip } from "./widget-tip";
@@ -44,6 +45,36 @@ const win = getCurrentWindow();
 // 主面板里一切主题它应当场换色，而不是等下次重建
 initTheme();
 
+/**
+ * 显示项 / 完成分栏 / 外观（Rust 的 WidgetStyle 原样下发）。
+ *
+ * 与后端 `crates/bark-core/src/config.rs` 的 WidgetConfig 同名字段一一对应，
+ * 默认值两边必须一致（首帧注入还没到、或旧版 Rust 不带 style 时的兜底）。
+ */
+interface WidgetStyle {
+  show_name: boolean;
+  show_state: boolean;
+  show_elapsed: boolean;
+  show_dot: boolean;
+  completed_keep: number;
+  completed_dismiss_sec: number;
+  bg: string;
+  bg_opacity: number;
+  bg_custom: string;
+}
+
+const DEFAULT_STYLE: WidgetStyle = {
+  show_name: true,
+  show_state: true,
+  show_elapsed: true,
+  show_dot: true,
+  completed_keep: 5,
+  completed_dismiss_sec: 60,
+  bg: "auto",
+  bg_opacity: 0.92,
+  bg_custom: "#1d1d20",
+};
+
 /** Rust 建窗时经 initialization_script 注入的初始参数 */
 interface WidgetInit {
   x: number;
@@ -51,10 +82,14 @@ interface WidgetInit {
   width: number;
   pinned: boolean;
   auto_hide: boolean;
+  style?: WidgetStyle;
 }
 const init: WidgetInit =
   (window as unknown as { __WIDGET_INIT__?: WidgetInit }).__WIDGET_INIT__ ??
-  { x: 60, y: 60, width: 240, pinned: false, auto_hide: true };
+  { x: 60, y: 60, width: 240, pinned: false, auto_hide: true, style: DEFAULT_STYLE };
+
+/** 当前生效的显示 / 外观设置（设置页改动经 bark://widget-config 热更新到这里） */
+let style: WidgetStyle = { ...DEFAULT_STYLE, ...(init.style ?? {}) };
 
 const CARD_W = init.width;
 const ROW_H = 26;
@@ -72,8 +107,11 @@ const PAD_V = 12;
  */
 const SUB_ALIGN_PX = 31;
 const IDLE_H = 38;
-/** 完成/失败事件的驻留时长：与屏幕光效的完成色停留同量级 */
-const TERMINAL_HOLD_MS = 6000;
+/**
+ * 已完成分栏与进行中列表之间的分隔线占高（与 widget.html 的 .sep 高度一致）。
+ * 卡片高度按 行数 × ROW_H + 分隔线 累加，两边算的是同一个数。
+ */
+const SEP_H = 9;
 /** 拖动停止多久后再读窗口位置落盘（等 OS 拖拽循环安静下来） */
 const SAVE_DELAY_MS = 220;
 /** 转入安静后多久隐藏（需求给定的固定值，不做配置项） */
@@ -147,7 +185,40 @@ interface Row {
 }
 
 let sessions: SessionStatus[] = [];
-let terminal: (Row & { at: number }) | null = null;
+
+/**
+ * 已完成分栏里的一条（跨重启保留：落盘到 widget-completed.json）。
+ *
+ * 与旧的「单条 terminal 驻留帧」的区别：可以同时存在多条、有定格时长、能手动关闭，
+ * 并且在同一个会话重新开跑时**回迁**成进行中的行（见 dropResumed）。
+ */
+interface CompletedRow {
+  /** agent|session_id */
+  key: string;
+  agent: string;
+  name: string;
+  tip: string;
+  /** 任务完成 / 任务失败 */
+  label: string;
+  state: "completed" | "failed";
+  /** 这一回合用了多久（毫秒）；null = 算不出来，界面显示「—」 */
+  durationMs: number | null;
+  /** 完成时刻：定时关闭按它计时，重启后接着算而不是重新计满 */
+  finishedAt: number;
+}
+
+let completed: CompletedRow[] = [];
+
+/**
+ * 会话本回合的开始时刻（key = agent|session_id）。
+ *
+ * 完成行的「用时长」要靠它算：终态事件到达时，快照里通常已经把这一行摘掉了
+ * （daemon 收到终态立刻 remove），只能在还能看到快照时先把 started_at 记下来。
+ */
+const startedAtByKey = new Map<string, number>();
+
+/** 新完成项是否要「弹一下」：完成不再是「有事」档，只在产生的当下把卡片亮一次 */
+let pulse = false;
 
 const appEl = document.getElementById("app") as HTMLElement;
 
@@ -311,57 +382,144 @@ const lastSeenRow = new Map<string, { name: string; tip: string }>();
         subagent: ev.is_subagent === true,
       });
     }
-    scheduleExpiry();
     render();
     return;
   }
   abortedRows.delete(sessionRowKey(ev.agent, ev.session_id));
   abortedMemo.delete(sessionRowKey(ev.agent, ev.session_id));
-  // 子代理的终态只驻留展示、**不算「有事」**：一个任务拆出十几个子代理，
-  // 逐个收尾都把卡片弹回来会吵得没法干活（与通知/音效/全屏特效的 is_subagent 门
-  // 同一条口径）。行本身照常出现——用户要的就是「看得见子代理在做什么」。
-  terminal = {
-    key: ev.id,
+  // 完成/失败不再是一条「闪过就走」的驻留帧，而是沉到卡片底部的已完成分栏：
+  // 绿/红灯 + 定格用时、可手动关（×）、可定时关，并且重启后还在（见 persistCompleted）。
+  const key = sessionRowKey(ev.agent, ev.session_id);
+  const now = Date.now();
+  const started = startedAtByKey.get(key);
+  pushCompleted({
+    key,
     agent: ev.agent,
-    // 驻留行与它**取代的那一行同名**：跨工作区时会话行带 ` · 工作区名`、子代理行写
+    // 完成行与它**取代的那一行同名**：跨工作区时会话行带 ` · 工作区名`、子代理行写
     // 「子代理」。名字不一致就会被读成「挂在别人下面」（实测踩过：子代理收尾那一瞬间，
-    // 它的「任务完成」行看着挂到了另一个工作区的会话下）。单一工作区时才用全称——
-    // 那时没有歧义，缩写反而是丢信息
+    // 它的「任务完成」行看着挂到了另一个工作区的会话下）。
     name: ev.is_subagent
       ? subagentLabel(ev.agent, lastMixedWorkspaces)
       : rowLabel(ev.agent, ev.project, lastMixedWorkspaces),
-    // 驻留行是短命的一条，不给提示（免得高度/焦点刚变就浮一个框）
+    // 完成行是短命的一条，不给提示（免得高度/焦点刚变就浮一个框）
     tip: "",
     label: hit[1],
-    state: hit[0],
-    attention: !ev.is_subagent,
-    isSession: false,
-    subagent: ev.is_subagent === true,
-    // 子代理的终态行跟着它的父会话**同一个工作区**（同一个 agent 的终态事件本就该按事件里
-    // 的 agent 名显示），缩进与子代理行一致
-    depth: ev.is_subagent ? 1 : 0,
-    parentMissing: false,
-    placeholder: false,
-    parentId: ev.parent_session_id ?? null,
-    at: Date.now(),
-  };
-  scheduleExpiry();
+    state: hit[0] === "failed" ? "failed" : "completed",
+    // 用时 = 终态时刻 − 该会话本回合的 started_at。算不出来（widget 刚启动、还没见过
+    // 这个会话的快照）就记 null、界面显示「—」——宁可空着，也不拿 widget 启动时刻凑一个假数。
+    durationMs: typeof started === "number" && started > 0 ? Math.max(0, now - started) : null,
+    finishedAt: now,
+  });
   render();
 }
 
-let expiryTimer = 0;
-function scheduleExpiry() {
-  window.clearTimeout(expiryTimer);
-  if (!terminal) return;
-  const left = TERMINAL_HOLD_MS - (Date.now() - terminal.at);
-  if (left <= 0) {
-    terminal = null;
-    return;
-  }
-  expiryTimer = window.setTimeout(() => {
-    terminal = null;
+/** 用时格式化：一小时以内 m:ss，超过则 h:mm:ss（窄列也放得下） */
+function fmtElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const two = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? h + ":" + two(m) + ":" + two(sec) : m + ":" + two(sec);
+}
+
+/** 只保留设置里允许的条数（完成项上新、旧的被挤出去） */
+function trimCompleted() {
+  const keep = Math.max(0, Math.floor(style.completed_keep));
+  if (completed.length > keep) completed = completed.slice(0, keep);
+}
+
+/**
+ * 记一条完成项：同 key 的先摘掉再插到最前面（同一会话反复完成只留最新一条）。
+ *
+ * pulse 让卡片在「产生完成项」的当下亮一次；完成行本身**不算 attention**，
+ * 常驻的完成行不会把卡片一直钉在屏幕上（旧的 terminal 行 attention=true 就会）。
+ */
+function pushCompleted(item: CompletedRow) {
+  completed = [item, ...completed.filter((c) => c.key !== item.key)];
+  trimCompleted();
+  persistCompleted();
+  pulse = true;
+}
+
+let completedSaveTimer = 0;
+/** 落盘（防抖）：完成项要跨重启保留，事件密集时不至于每条都写一次文件 */
+function persistCompleted() {
+  window.clearTimeout(completedSaveTimer);
+  completedSaveTimer = window.setTimeout(() => {
+    void api.saveWidgetCompleted(completed).catch((e) => console.warn("保存已完成列表失败：", e));
+  }, 300);
+}
+
+/** 定时自动关闭：按各条自己的 finishedAt 算，重启后接着算而不是重新计满 */
+function sweepCompleted() {
+  const sec = style.completed_dismiss_sec;
+  if (!sec || !completed.length) return;
+  const now = Date.now();
+  const keep = completed.filter((c) => now - c.finishedAt < sec * 1000);
+  if (keep.length === completed.length) return;
+  completed = keep;
+  persistCompleted();
+  render();
+}
+
+/**
+ * 会话重新开跑 → 摘掉它的完成项（用户决策：恢复会话重新从 0 计时）。
+ *
+ * 「进行中」的行由快照驱动、started_at 也是新回合的，所以这里只需要清完成项；
+ * 重新开跑后这一行会重新出现在进行中列表里，用时从 0 起算。
+ */
+function dropResumed() {
+  if (!completed.length) return;
+  const alive = new Set(sessions.map((s) => sessionRowKey(s.agent, s.session_id)));
+  const keep = completed.filter((c) => !alive.has(c.key));
+  if (keep.length === completed.length) return;
+  completed = keep;
+  persistCompleted();
+}
+
+/** 启动时读回上次的完成项：重启后这些通知要还在，计时接着走 */
+async function loadCompleted() {
+  try {
+    const items = await api.loadWidgetCompleted();
+    if (!Array.isArray(items)) return;
+    const now = Date.now();
+    const sec = style.completed_dismiss_sec;
+    const seen = new Set<string>();
+    completed = items
+      .filter((it) => it && typeof it.key === "string" && !!it.key && typeof it.finishedAt === "number")
+      .filter((it) => (seen.has(it.key) ? false : (seen.add(it.key), true)))
+      // 关掉进程那段时间里已经超时的条目不复活（否则一启动就闪一下又消失）
+      .filter((it) => !(sec > 0 && now - it.finishedAt >= sec * 1000))
+      .map((it) => ({
+        key: it.key,
+        agent: it.agent,
+        name: it.name,
+        tip: it.tip ?? "",
+        label: it.label,
+        state: it.state === "failed" ? ("failed" as const) : ("completed" as const),
+        durationMs: typeof it.durationMs === "number" ? it.durationMs : null,
+        finishedAt: it.finishedAt,
+      }))
+      .sort((a, b) => b.finishedAt - a.finishedAt);
+    trimCompleted();
     render();
-  }, left + 50);
+  } catch (e) {
+    console.warn("读取已完成列表失败：", e);
+  }
+}
+
+/** 每秒一次：刷新「用时」文字节点 + 处理定时自动关闭（不重建 DOM） */
+function tick() {
+  if (style.show_elapsed) {
+    appEl.querySelectorAll<HTMLElement>(".elapsed[data-start]").forEach((el) => {
+      const startAt = Number(el.dataset.start);
+      if (!Number.isFinite(startAt) || startAt <= 0) return;
+      const text = fmtElapsed(Date.now() - startAt);
+      if (el.textContent !== text) el.textContent = text;
+    });
+  }
+  sweepCompleted();
 }
 
 /**
@@ -414,6 +572,11 @@ function currentRows(): Row[] {
   // **直接从标记表填**，不要只在「这一行还在快照里」时填：daemon 摘条目的速度可能快过
   // 快照推送（事件与快照是两条独立通道），那时 `list` 里已经没有这一行，只在表格里补键
   // 就会漏掉整条常驻逻辑（实测踩过：父行消失、只剩合成占位行 `会话 …尾号`）
+  // 本回合开始时刻：完成行要靠它算「用了多久」（终态事件到达时快照通常已经摘掉这一行），
+  // 所以只要快照里还看得见就先记下来。占位父行不是真会话，不记。
+  for (const { session: s, placeholder } of list) {
+    if (!placeholder) startedAtByKey.set(sessionRowKey(s.agent, s.session_id), s.started_at);
+  }
   const abortedKeys = new Set<string>(abortedRows.keys());
   const rows: Row[] = list.map(({ session: s, depth, parentMissing, placeholder }: SessionRow) => {
     const state: StateColor =
@@ -504,23 +667,6 @@ function currentRows(): Row[] {
       }
     }
   }
-  if (terminal) {
-    const left = TERMINAL_HOLD_MS - (Date.now() - terminal.at);
-    if (left > 0) {
-      // 插到父行**子树**的正下方，而不是列表末尾：追加到末尾会让子代理的「任务完成」
-      // 行落在最后一行会话（可能是另一个工作区的）的子树里，看起来就像挂到了那个会话
-      // 下面（实测踩过）。父行不在了就退回追加——至少还是「一条短命的驻留行」。
-      const pi = terminal.parentId ? rows.findIndex((r) => r.key === terminal!.parentId) : -1;
-      if (pi < 0) {
-        rows.push(terminal);
-      } else {
-        const pd = rows[pi].depth;
-        let end = pi + 1;
-        while (end < rows.length && rows[end].depth > pd) end++;
-        rows.splice(end, 0, terminal);
-      }
-    } else terminal = null;
-  }
   return rows;
 }
 
@@ -534,12 +680,83 @@ function escapeHtml(s: unknown): string {
   return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
+/** #rrggbb / #rgb / rrggbb → [r,g,b]；认不出来退回卡片默认深色 */
+function hexToRgb(hex: string): [number, number, number] {
+  const v = (hex || "").trim().replace("#", "");
+  const full = v.length === 3 ? v.split("").map((c) => c + c).join("") : v;
+  const n = /^[0-9a-fA-F]{6}$/.test(full) ? parseInt(full, 16) : NaN;
+  return Number.isFinite(n) ? [(n >> 16) & 255, (n >> 8) & 255, n & 255] : [29, 29, 32];
+}
+
+/**
+ * 背景预设 → { 卡片底色, 描边 }。
+ *
+ * 所有预设都乘上用户的不透明度：窗口本身是 transparent 的，alpha 就是「看得见的透明」，
+ * 不需要（也没有）窗口级透明度。渐变预设同样按 alpha 叠，透出的是桌面而不是白底。
+ */
+function bgCss(): { bg: string; border: string } {
+  // 0 = 完全透明（只剩图标与状态灯，窗口看不见）；1 = 实心。上限见 clampOpacity 的 Rust 侧
+  const a = Math.min(1, Math.max(0, Number.isFinite(style.bg_opacity) ? style.bg_opacity : 0.92));
+  const light = document.documentElement.dataset.theme === "light";
+  const solid = (r: number, g: number, b: number) => `rgba(${r}, ${g}, ${b}, ${a})`;
+  // 描边跟着不透明度一起衰减：a = 0 时底色与描边同时消失，窗口才真的看不见
+  const edge = (r: number, g: number, b: number, base = 0.16) =>
+    `rgba(${r}, ${g}, ${b}, ${Number((base * a).toFixed(3))})`;
+  const grad = (c1: string, c2: string) => {
+    const [r1, g1, b1] = hexToRgb(c1);
+    const [r2, g2, b2] = hexToRgb(c2);
+    return `linear-gradient(135deg, rgba(${r1}, ${g1}, ${b1}, ${a}) 0%, rgba(${r2}, ${g2}, ${b2}, ${a}) 100%)`;
+  };
+  switch (style.bg) {
+    case "white":
+      return { bg: solid(255, 255, 255), border: edge(0, 0, 0, 0.1) };
+    case "black":
+      return { bg: solid(16, 16, 19), border: edge(255, 255, 255, 0.1) };
+    case "gray":
+      return { bg: solid(52, 54, 61), border: edge(255, 255, 255, 0.14) };
+    case "aurora":
+      return { bg: grad("#1e3a8a", "#0d9488"), border: edge(255, 255, 255) };
+    case "sunset":
+      return { bg: grad("#7c2d12", "#831843"), border: edge(255, 255, 255) };
+    case "forest":
+      return { bg: grad("#14532d", "#134e4a"), border: edge(255, 255, 255) };
+    case "custom": {
+      const [r, g, b] = hexToRgb(style.bg_custom);
+      // 自定义色按亮度挑描边：浅色底用深描边，否则边框会糊在背景里
+      const bright = (r * 299 + g * 587 + b * 114) / 1000 > 150;
+      return { bg: solid(r, g, b), border: bright ? edge(0, 0, 0, 0.12) : edge(255, 255, 255, 0.14) };
+    }
+    case "auto":
+    default:
+      // 自动 = 跟随主题：深色用近黑、浅色用白（旧版白卡片在浅色下就是这一档）
+      return light
+        ? { bg: solid(255, 255, 255), border: edge(0, 0, 0, 0.08) }
+        : { bg: solid(29, 29, 32), border: edge(255, 255, 255, 0.1) };
+  }
+}
+
+/** 把显示项 / 背景落到 DOM 上（根类名控制哪些文字隐藏，CSS 变量控制底色与描边） */
+function applyStyle() {
+  const root = document.documentElement;
+  root.classList.toggle("hide-name", !style.show_name);
+  root.classList.toggle("hide-state", !style.show_state);
+  root.classList.toggle("hide-elapsed", !style.show_elapsed);
+  root.classList.toggle("hide-dot", !style.show_dot);
+  const { bg, border } = bgCss();
+  root.style.setProperty("--card-bg", bg);
+  root.style.setProperty("--card-border", border);
+}
+
 function render() {
   // 行要整段重建（innerHTML）：提示框记的是旧行的元素，重建后它的位置就没人维护了。
   // 重建即收起——下次 mouseover 会按新行重新排（见 widget-tip.ts 的时序说明）
   hideRowTip();
   const list = currentRows();
-  if (!list.length) {
+  // 主题 / 背景可能在两次渲染之间变了（跟随系统切换、设置页热更新），每帧重新落一遍 CSS 变量
+  applyStyle();
+  // 已完成分栏：按设置截断。completed_keep = 0 就等于旧行为（完成即消失）
+  const done = style.completed_keep > 0 ? completed.slice(0, Math.floor(style.completed_keep)) : [];
+  if (!list.length && !done.length) {
     appEl.innerHTML = `<div class="card"><div class="row-item idle"><img src="${logo}" alt="" /><span>空闲 · 没有进行中的会话</span></div></div>`;
   } else {
     appEl.innerHTML =
@@ -568,23 +785,59 @@ function render() {
           // 空串 = 该行没什么可补充的，不提示
           const tip = r.tip ? ` data-tip="${escapeHtml(r.tip)}"` : "";
           const cls = `${r.subagent ? " sub" : ""}${r.placeholder ? " placeholder" : ""}`;
+          // 已用时：从本回合 started_at 起算，每秒由 tick() 只改这个文字节点（不重建 DOM）。
+          // 拿不到开始时刻（占位行 / widget 刚启动还没见过这个会话）显示「—」，不编数字
+          const startAt = r.isSession ? startedAtByKey.get(sessionRowKey(r.agent, r.key)) : undefined;
+          const elapsed =
+            typeof startAt === "number" && startAt > 0
+              ? `<span class="elapsed" data-start="${startAt}">${fmtElapsed(Date.now() - startAt)}</span>`
+              : `<span class="elapsed">—</span>`;
           return (
             `<div class="row-item${cls}"${indent}${tip}>` +
             mark +
             icon +
             `<span class="name">${escapeHtml(r.name)}</span>` +
-            `<span class="state ${r.state}"><i class="dot"></i>${escapeHtml(r.label)}</span>` +
+            `<span class="state ${r.state}"><i class="dot"></i><span class="label">${escapeHtml(r.label)}</span></span>` +
+            elapsed +
             `</div>`
           );
         })
         .join("") +
+      // 已完成分栏：分隔线（.sep）+ 每条一行。灯是完成色（绿）/ 失败色（红），
+      // 用时**定格**在完成那一刻（durationMs，不再随 tick 走），× 手动关闭
+      (done.length
+        ? `<div class="sep"></div>` +
+          done
+            .map((c) => {
+              const tip = c.tip ? ` data-tip="${escapeHtml(c.tip)}"` : "";
+              const elapsed = `<span class="elapsed static">${c.durationMs != null ? fmtElapsed(c.durationMs) : "—"}</span>`;
+              return (
+                `<div class="row-item done${c.state === "failed" ? " failed" : ""}"${tip}>` +
+                `<span class="name">${escapeHtml(c.name)}</span>` +
+                `<span class="state ${c.state}"><i class="dot"></i><span class="label">${escapeHtml(c.label)}</span></span>` +
+                elapsed +
+                `<button type="button" class="row-x" data-done-key="${escapeHtml(c.key)}" title="关闭这条通知" aria-label="关闭这条通知">×</button>` +
+                `</div>`
+              );
+            })
+            .join("")
+        : "") +
       `</div>`;
   }
-  // 全部会话行都展示（不折叠）：卡片高度 = 行数 × 行高，行多了卡片就长
-  expandedH = list.length ? PAD_V + list.length * ROW_H : IDLE_H;
+  // 全部行都展示（不折叠）：卡片高度 = 行数 × 行高（+ 有完成分栏时的一条分隔线），行多了卡片就长
+  const bodyRows = list.length + done.length;
+  expandedH = bodyRows ? PAD_V + bodyRows * ROW_H + (done.length ? SEP_H : 0) : IDLE_H;
 
   void syncWindowSize().catch((e) => console.warn("同步悬浮窗尺寸失败：", e));
   evaluateVisibility(list);
+  // 新完成项产生的当下把卡片亮一次（完成行本身不置 attention，见 pushCompleted）
+  if (pulse) {
+    pulse = false;
+    if (autoHide && (hidden || fadingOut())) {
+      showCard();
+      scheduleHide();
+    }
+  }
 }
 
 // ---- 窗口尺寸 ----
@@ -811,6 +1064,8 @@ void win.onMoved(() => {
 // 会进 OS 拖拽循环、吞掉第二次 mouseup，`dblclick` 事件根本不会来——
 // Tauri 自带的标题栏拖动脚本（window/scripts/drag.js）就是靠 detail 区分单击/双击的。
 appEl.addEventListener("mousedown", (e) => {
+  // 行尾的 × 是按钮：按它不启动拖动（否则单击变拖窗、click 也就收不到了）
+  if ((e.target as Element | null)?.closest?.(".row-x")) return;
   if (menuOpen) {
     void closeMenu().catch((err) => console.warn("收起悬浮窗菜单失败：", err)); // 点在菜单外（卡片上）：只收菜单，不开始拖
     return;
@@ -868,6 +1123,24 @@ appEl.addEventListener("mouseout", (e) => {
 appEl.addEventListener("mouseleave", hideRowTip);
 // 拖动 / 右键菜单 / 双击打开面板时提示都该消失（不然会挂在桌面上）
 appEl.addEventListener("mousedown", hideRowTip);
+
+// ---- 完成项的 × （手动关闭）----
+//
+// 事件委托：行是每次 render 重建 innerHTML 的，逐行挂监听会随帧泄漏（同 widget-tip.ts）。
+// 关闭 = 从列表里摘掉并落盘，重启后不会又冒出来。
+appEl.addEventListener("click", (e) => {
+  const btn = (e.target as Element | null)?.closest?.(".row-x") as HTMLElement | null;
+  if (!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const key = btn.dataset.doneKey;
+  if (!key) return;
+  const before = completed.length;
+  completed = completed.filter((c) => c.key !== key);
+  if (completed.length === before) return;
+  persistCompleted();
+  render();
+});
 
 // ---- 右键菜单（固定位置 / 关闭悬浮窗）----
 
@@ -1039,19 +1312,32 @@ void Promise.all([
     }
     sessionsSeq += 1;
     sessions = e.payload;
+    // 会话重新开跑 → 它的完成通知回迁成进行中行（计时从新回合的 started_at 重算）
+    dropResumed();
     render();
   }),
   listen<NormalizedEvent>("bark://event", (e) => onEvent(e.payload)),
   // 悬浮窗设置页的「自动隐藏」开关热更新（Rust 侧 widget::sync 推送，不重建窗口）：
   // 关掉时即使正隐藏/淡出也立即恢复常驻
-  listen<{ auto_hide: boolean }>("bark://widget-config", (e) => {
+  // 悬浮窗设置页的改动热更新（Rust 侧 widget::sync 推送，不重建窗口）：自动隐藏、显示项、
+  // 完成分栏条数/自动关闭、背景与不透明度都在里面
+  listen<{ auto_hide: boolean; style?: Partial<WidgetStyle> }>("bark://widget-config", (e) => {
     if (!e.payload || typeof e.payload.auto_hide !== "boolean") {
       console.warn("悬浮窗配置推送负载异常，已忽略：", e.payload);
       return;
     }
     autoHide = e.payload.auto_hide;
-    evaluateVisibility();
+    if (e.payload.style) {
+      style = { ...style, ...e.payload.style };
+      trimCompleted(); // 条数上限被调小 → 旧的完成项当场挤掉
+    }
+    applyStyle();
+    render();
   }),
 ]).catch((e) => console.warn("订阅悬浮窗事件失败：", e));
 void loadSessions().catch((e) => console.warn("拉取会话快照失败：", e));
 render();
+// 已完成通知要跨重启保留：先把上次的读回来（读失败就空着开始，不挡住渲染）
+void loadCompleted();
+// 每秒一次：刷新「已用」文字 + 处理完成项的定时自动关闭（只改文字节点，不重建 DOM）
+window.setInterval(tick, 1000);

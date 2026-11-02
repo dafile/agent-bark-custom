@@ -32,8 +32,16 @@
         color-scheme: dark;
         /* 首帧兜底宽度，widget.ts 会用注入参数覆盖 */
         --card-w: 240px;
+        /* 卡片底色与描边：设置页的背景预设/不透明度由 widget.ts 的 applyStyle() 覆盖，
+           这里只是首帧（脚本还没跑）的兜底 */
+        --card-bg: rgba(29, 29, 32, 0.92);
+        --card-border: rgba(51, 51, 56, 0.95);
       }
-      :root[data-theme="light"] { color-scheme: light; }
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --card-bg: rgba(255, 255, 255, 0.94);
+        --card-border: rgba(213, 213, 220, 0.95);
+      }
       * { box-sizing: border-box; }
       html, body {
         margin: 0;
@@ -64,12 +72,9 @@
         width: var(--card-w);
         padding: 5px 10px;
         border-radius: 10px;
-        background: rgba(29, 29, 32, 0.92);
-        border: 1px solid rgba(51, 51, 56, 0.95);
-      }
-      :root[data-theme="light"] .card {
-        background: rgba(255, 255, 255, 0.94);
-        border-color: rgba(213, 213, 220, 0.95);
+        /* 底色 = 设置页选的背景预设 × 不透明度（见 widget.ts 的 bgCss） */
+        background: var(--card-bg);
+        border: 1px solid var(--card-border);
       }
 
       .row-item {
@@ -125,8 +130,6 @@
         font-size: 12px;
         font-weight: 600;
         color: #e8e8ea;
-        /* 把 state 推到行尾：名字列整体靠左，不随内容长度抖动 */
-        margin-right: auto;
       }
       .state {
         display: inline-flex;
@@ -134,6 +137,9 @@
         gap: 5px;
         font-size: 11px;
         white-space: nowrap;
+        /* 把状态 / 用时 / × 一起推到行尾：名字列靠左、不随内容长度抖动；
+           关掉名字（.hide-name）后它们仍然贴右 */
+        margin-left: auto;
       }
       .state .dot {
         width: 7px;
@@ -155,6 +161,79 @@
       :root[data-theme="light"] .state.completed .dot { background: #1a7f37; }
       :root[data-theme="light"] .state.failed { color: #cf222e; }
       :root[data-theme="light"] .state.failed .dot { background: #cf222e; }
+
+      /*
+        已用时 / 定格的完成用时：等宽数字，避免每秒变化时左右抖。
+        文字宽度只在「分钟进位」时才变，窄卡片里靠右排列不影响名字的省略号。
+      */
+      .elapsed {
+        flex-shrink: 0;
+        margin-left: -2px;
+        font-size: 10.5px;
+        font-variant-numeric: tabular-nums;
+        color: #7d7d87;
+      }
+      :root[data-theme="light"] .elapsed { color: #8a8a94; }
+
+      /*
+        已完成分栏：与进行中列表之间一条分隔线（高度 = widget.ts 的 SEP_H，改一处一起改），
+        下面的每条都是一个 .row-item.done：完成色灯 + 名字 +「任务完成」+ 定格用时 + ×。
+      */
+      .sep {
+        display: flex;
+        align-items: center;
+        height: 9px;
+        padding: 0 2px;
+      }
+      .sep::before {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: rgba(255, 255, 255, 0.10);
+      }
+      :root[data-theme="light"] .sep::before { background: rgba(0, 0, 0, 0.09); }
+      /* 完成行比进行中安静一档：名字不加粗压过上面的会话 */
+      .row-item.done .name { font-weight: 500; color: #d6d6da; }
+      :root[data-theme="light"] .row-item.done .name { color: #3a3a40; }
+
+      /*
+        手动关闭按钮：鼠标靠近卡片就淡出来（用户要求「凑近边缘时出现」），
+        指着这一行时更实。位置固定占宽（opacity 而不是 display），出现时不挤动别的列。
+      */
+      .row-x {
+        flex-shrink: 0;
+        width: 14px;
+        height: 14px;
+        margin-left: -4px;
+        padding: 0;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: #9a9aa2;
+        font-family: inherit;
+        font-size: 12px;
+        line-height: 14px;
+        text-align: center;
+        cursor: default;
+        opacity: 0;
+        transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+      }
+      #app:hover .row-x { opacity: 0.35; }
+      .row-item.done:hover .row-x { opacity: 0.75; }
+      .row-x:hover { opacity: 1; background: rgba(255, 255, 255, 0.10); color: #e8e8ea; }
+      :root[data-theme="light"] .row-x { color: #666670; }
+      :root[data-theme="light"] .row-x:hover { background: rgba(0, 0, 0, 0.08); color: #232327; }
+
+      /*
+        显示项开关（设置页）：关掉名字 / 状态 / 用时 / 状态灯，可以只留图标 + 灯。
+        关的是「显示」而不是数据——计时、完成分栏、自动关闭都照旧在跑。
+      */
+      .hide-name .name,
+      .hide-name .idle span { display: none; }
+      .hide-state .state .label { display: none; }
+      .hide-dot .state .dot { display: none; }
+      .hide-state.hide-dot .state { display: none; }
+      .hide-elapsed .elapsed { display: none; }
 
       /*
         行悬停提示（工作区名）：独立 DOM，不是卡片的子元素——窗口恰好是卡片大小，

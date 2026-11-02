@@ -188,11 +188,53 @@ pub struct WidgetConfig {
     /// 「自动隐藏」一节，时长是前端固定值、不做配置项）。
     /// 默认开：隐藏只是展示态、不影响 `enabled`，不想要到「悬浮窗」页关掉即可。
     pub auto_hide: bool,
+
+    // ---- 显示内容（设置页「显示」一节；全部默认开 = 与旧版表现一致）----
+    /// 显示会话行 / 完成行的文字标签（agent 名、工作区名）。关掉后只剩图标
+    pub show_name: bool,
+    /// 显示状态文字（思考中 / 执行工具 / 待确认 …）。关掉后只留状态灯
+    pub show_state: bool,
+    /// 显示「已执行时长」：进行中的行逐秒走，已完成的行定格
+    pub show_elapsed: bool,
+    /// 显示状态灯（四态圆点）。关掉后靠文字 / 时长判断状态
+    pub show_dot: bool,
+
+    // ---- 已完成分栏 ----
+    /// 已完成项最多保留几条（含重启后恢复的）。0 = 不保留（回退旧行为：完成行瞬间消失）
+    pub completed_keep: u32,
+    /// 已完成项驻留时长（秒）：0 = 常驻到用户手动点 × 关闭。
+    /// 从「完成时刻」起算，落盘后重启继续计时（不是重新计满）
+    pub completed_dismiss_sec: u64,
+
+    // ---- 外观 ----
+    /// 背景预设 id：auto（跟随主题）| white | black | gray | aurora | sunset | forest | custom
+    pub bg: String,
+    /// 背景不透明度 0.2–1.0，乘在预设色的 alpha 上（1.0 = 预设原色）
+    pub bg_opacity: f64,
+    /// 自定义背景色（#rrggbb），仅 bg = "custom" 时生效
+    pub bg_custom: String,
 }
 
 impl Default for WidgetConfig {
     fn default() -> Self {
-        Self { enabled: true, x: -1.0, y: -1.0, pinned: false, auto_hide: true }
+        Self {
+            enabled: true,
+            x: -1.0,
+            y: -1.0,
+            pinned: false,
+            auto_hide: true,
+            show_name: true,
+            show_state: true,
+            show_elapsed: true,
+            show_dot: true,
+            // 5 条：一屏之内看得全，再多就该去主面板查了（卡片只有 240px 宽）
+            completed_keep: 5,
+            // 60s：够看清「哪个跑完、用了多久」，又不至于让卡片一直挂着
+            completed_dismiss_sec: 60,
+            bg: "auto".to_string(),
+            bg_opacity: 0.92,
+            bg_custom: "#1d1d20".to_string(),
+        }
     }
 }
 

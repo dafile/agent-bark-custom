@@ -403,7 +403,57 @@ export interface WidgetConfig {
   pinned: boolean;
   /** 自动隐藏：安静即隐、有事即现（行为口径见 widget.ts 的「自动隐藏」一节） */
   auto_hide: boolean;
+  /** 显示行文字（agent 名 / 工作区名）；关掉后只剩图标 */
+  show_name: boolean;
+  /** 显示状态文字（思考中 / 执行工具 / 待确认 …）；关掉后只留状态灯 */
+  show_state: boolean;
+  /** 显示「已执行时长」：进行中的行逐秒走，已完成的行定格 */
+  show_elapsed: boolean;
+  /** 显示状态灯（四态圆点） */
+  show_dot: boolean;
+  /** 已完成项最多保留几条（0 = 不保留） */
+  completed_keep: number;
+  /** 已完成项驻留秒数（0 = 常驻到手动关闭） */
+  completed_dismiss_sec: number;
+  /** 背景预设 id，见 WIDGET_BACKGROUNDS */
+  bg: string;
+  /** 背景不透明度 0.2–1.0 */
+  bg_opacity: number;
+  /** 自定义背景色 #rrggbb（仅 bg = "custom"） */
+  bg_custom: string;
 }
+
+/** 悬浮窗「已完成」分栏里的一条（后端只存不解释；字段口径见 widget.ts 的 CompletedRow） */
+export interface WidgetCompletedItem {
+  /** agent|session_id */
+  key: string;
+  agent: string;
+  name: string;
+  tip: string;
+  label: string;
+  state: "completed" | "failed";
+  /** 这一回合用了多久（毫秒）；null = 算不出来（widget 刚启动、没见过该会话的快照） */
+  durationMs: number | null;
+  /** 完成时刻（unix ms）：定时关闭与「重启后接着计时」都按它算 */
+  finishedAt: number;
+}
+
+/**
+ * 悬浮窗背景预设（与后端 widget.rs 的 BG_IDS 一一对应，改一处要一起改）。
+ *
+ * swatch 只是设置页的色卡预览，真正落到卡片上的颜色由 widget.ts 的 bgCss 生成——
+ * 两边都用「半透明底」而不是纯色：卡片要和桌面有层次，纯色块在浅色壁纸上尤其突兀。
+ */
+export const WIDGET_BACKGROUNDS: { id: string; label: string; swatch: string }[] = [
+  { id: "auto", label: "跟随主题", swatch: "linear-gradient(135deg, #2a2a30, #f2f2f5)" },
+  { id: "white", label: "纯白", swatch: "linear-gradient(135deg, #ffffff, #ececf1)" },
+  { id: "black", label: "纯黑", swatch: "linear-gradient(135deg, #101013, #26262c)" },
+  { id: "gray", label: "石墨", swatch: "linear-gradient(135deg, #34363d, #4a4d56)" },
+  { id: "aurora", label: "极光", swatch: "linear-gradient(135deg, #1e3a8a, #0d9488)" },
+  { id: "sunset", label: "晚霞", swatch: "linear-gradient(135deg, #7c2d12, #831843)" },
+  { id: "forest", label: "森林", swatch: "linear-gradient(135deg, #14532d, #134e4a)" },
+  { id: "custom", label: "自定义", swatch: "linear-gradient(135deg, #6366f1, #ec4899)" },
+];
 
 /** 「通知」页「声音」里单个状态的音效设置（对应后端 StateSound） */
 export interface StateSound {
@@ -528,7 +578,7 @@ export const api = {
     invoke<string | null>("set_agent_enabled", { kind, enabled }),
   getConfig: () => invoke<BarkConfig>("get_config"),
   saveConfig: (config: Partial<Pick<BarkConfig, "channels" | "rules" | "notify" | "glow">> & {
-    widget?: Partial<Pick<BarkConfig["widget"], "enabled" | "auto_hide">>;
+    widget?: Partial<Omit<BarkConfig["widget"], "x" | "y" | "pinned">>;
   }) => invoke<void>("save_config", { config }),
   listEvents: (limit?: number) => invoke<NormalizedEvent[]>("list_events", { limit }),
   /// 清空后端事件历史（事件流页的「清空显示」）：不传 kind 清空全部，否则只清该类型。
@@ -567,6 +617,10 @@ export const api = {
   /// 悬浮窗右键菜单「关闭悬浮窗」：关掉开关并销毁窗口；
   /// 主窗口的悬浮窗设置页经 bark://widget-closed 同步勾选态
   closeWidget: () => invoke<void>("close_widget"),
+  /// 悬浮窗已完成列表：启动时读回（跨重启保留），任何变更后全量写回
+  loadWidgetCompleted: () => invoke<WidgetCompletedItem[]>("load_widget_completed"),
+  saveWidgetCompleted: (items: WidgetCompletedItem[]) =>
+    invoke<void>("save_widget_completed", { items }),
   /// 打开主面板（悬浮窗双击 / 托盘菜单「显示主窗口」共用）：隐藏时居中显示并聚焦
   showPanel: () => invoke<void>("show_main_panel"),
 };
