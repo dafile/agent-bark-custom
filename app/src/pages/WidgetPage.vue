@@ -36,6 +36,10 @@ const FINISHED_AT_TIP =
 const COMPLETED_DISMISS_TIP =
   "完成通知自动消失的时间；鼠标靠近时行尾的 × 可以立即关掉。0 = 一直留着，只手动关";
 
+const PREVIEW_TIP =
+  "往悬浮窗里插一条样例完成通知，只为看清这条通知当前长什么样（图标、完成时刻、用时、状态灯、背景）。" +
+  "样例不落盘（重启就没了）、不参与自动关闭、也不占「保留条数」；连点只替换同一条，鼠标靠近行尾点 × 就关掉";
+
 const opacityPct = computed(() => Math.round((config.value?.widget.bg_opacity ?? 0.92) * 100));
 
 const BG_TIP =
@@ -88,6 +92,15 @@ async function changeNum(key: "completed_keep" | "completed_dismiss_sec", e: Eve
   el.value = String(next);
   if (next === before) return;
   if (!(await persist(key))) w[key] = before;
+}
+
+/** 「显示样例」：让后端插一条样例行（不落盘、不自动关、可点 × 关掉） */
+async function previewCompleted() {
+  try {
+    await api.previewWidgetCompleted();
+  } catch (e) {
+    toast(`插入样例失败：${e}`, "error");
+  }
 }
 
 async function setBackground(id: string) {
@@ -269,6 +282,21 @@ onUnmounted(() => {
           />
           <span class="track"></span>
         </label>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">显示样例</span>
+            <span v-tooltip="PREVIEW_TIP" class="help-mark" role="img" :aria-label="PREVIEW_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <button class="ghost" :disabled="!config.widget.enabled" @click="previewCompleted">插一条</button>
       </div>
     </div>
 

@@ -206,6 +206,28 @@ interface CompletedRow {
 let completed: CompletedRow[] = [];
 
 /**
+ * 设置页「显示样例」插进来的那一条的固定 key。
+ *
+ * 固定而不是每次新 key：连点几下「插一条」只会替换、不会越堆越多。
+ * 前缀 `preview:` 是它的身份标记——落盘 / 条数上限 / 自动关闭都按它豁免（见下）。
+ */
+const SAMPLE_KEY = "preview:sample";
+
+/** 是不是设置页的样例行（不落盘、不自动关、不被条数挤掉） */
+function isSampleKey(key: string): boolean {
+  return key.startsWith("preview:");
+}
+
+/** 设置页「显示样例」推来的负载：字段都可缺，缺什么用什么兜底 */
+interface CompletedPreview {
+  agent?: string;
+  name?: string;
+  label?: string;
+  state?: string;
+  durationMs?: number | null;
+}
+
+/**
  * 会话本回合的开始时刻（key = agent|session_id）。
  *
  * 完成行的「用时长」要靠它算：终态事件到达时，快照里通常已经把这一行摘掉了
@@ -427,10 +449,20 @@ function fmtClock(ts: number): string {
   return d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0");
 }
 
-/** 只保留设置里允许的条数（完成项上新、旧的被挤出去） */
+/**
+ * 只保留设置里允许的条数（完成项上新、旧的被挤出去）。
+ *
+ * 样例行（isSampleKey）不算进条数、也不会被挤掉：它是用户手动插进来盯着看的那一条，
+ * 「保留条数」调到 0 时更不该连它也一起消失。
+ */
 function trimCompleted() {
   const keep = Math.max(0, Math.floor(style.completed_keep));
-  if (completed.length > keep) completed = completed.slice(0, keep);
+  let kept = 0;
+  completed = completed.filter((c) => {
+    if (isSampleKey(c.key)) return true;
+    kept += 1;
+    return kept <= keep;
+  });
 }
 
 /**
@@ -442,12 +474,40 @@ function pushCompleted(item: CompletedRow) {
   persistCompleted();
 }
 
+/**
+ * 设置页「显示样例」：插一条完成通知，只为让人看清这一行长什么样。
+ *
+ * 与真实完成项的差别（都是为了「样例」这个身份）：不落盘、不参与自动关闭、
+ * 不占「保留条数」的额度、key 固定（重复点只替换）。其余渲染路径完全一视同仁——
+ * 样式就是真样式，否则预览没意义。
+ */
+function pushPreview(p: CompletedPreview | null | undefined) {
+  if (!p || typeof p !== "object") {
+    console.warn("样例负载异常，已忽略：", p);
+    return;
+  }
+  const item: CompletedRow = {
+    key: SAMPLE_KEY,
+    agent: typeof p.agent === "string" && p.agent ? p.agent : "dsh",
+    name: typeof p.name === "string" ? p.name : "",
+    tip: "",
+    label: typeof p.label === "string" && p.label ? p.label : EVENT_LABELS.run_completed,
+    state: p.state === "failed" ? "failed" : "completed",
+    durationMs: typeof p.durationMs === "number" ? p.durationMs : null,
+    finishedAt: Date.now(),
+  };
+  completed = [item, ...completed.filter((c) => c.key !== SAMPLE_KEY)];
+  render();
+}
+
 let completedSaveTimer = 0;
 /** 落盘（防抖）：完成项要跨重启保留，事件密集时不至于每条都写一次文件 */
 function persistCompleted() {
   window.clearTimeout(completedSaveTimer);
   completedSaveTimer = window.setTimeout(() => {
-    void api.saveWidgetCompleted(completed).catch((e) => console.warn("保存已完成列表失败：", e));
+    // 样例行不落盘：它是「看一眼样式」的临时道具，重启后不该冒充一条历史通知
+    const real = completed.filter((c) => !isSampleKey(c.key));
+    void api.saveWidgetCompleted(real).catch((e) => console.warn("保存已完成列表失败：", e));
   }, 300);
 }
 
@@ -456,7 +516,8 @@ function sweepCompleted() {
   const sec = style.completed_dismiss_sec;
   if (!sec || !completed.length) return;
   const now = Date.now();
-  const keep = completed.filter((c) => now - c.finishedAt < sec * 1000);
+  // 样例行不参与自动关闭：它的用途就是停在那儿让人看清楚样式
+  const keep = completed.filter((c) => isSampleKey(c.key) || now - c.finishedAt < sec * 1000);
   if (keep.length === completed.length) return;
   completed = keep;
   persistCompleted();
@@ -1158,6 +1219,8 @@ void Promise.all([
     render();
   }),
   listen<NormalizedEvent>("bark://event", (e) => onEvent(e.payload)),
+  // 设置页「显示样例」：插一条不落盘的完成通知（只用于看样式，见 pushPreview）
+  listen<CompletedPreview>("bark://completed-preview", (e) => pushPreview(e.payload)),
   // 悬浮窗设置页的改动热更新（Rust 侧 widget::sync 推送，不重建窗口）：显示项、
   // 完成分栏条数/自动关闭/完成时刻、背景与不透明度都在里面
   listen<{ style?: Partial<WidgetStyle> }>("bark://widget-config", (e) => {

@@ -549,6 +549,30 @@ pub async fn save_widget_completed(
     .map_err(|e| e.to_string())?
 }
 
+/// 设置页「显示样例」：往悬浮窗插一条完成通知，只为看清这条通知长什么样。
+///
+/// 不伪造 run_completed 事件：伪造的会真写进 widget-completed.json、参与定时自动关闭，
+/// 用户下次开窗就冒出一条臆造的历史。这里单独走 bark://completed-preview，前端按
+/// 固定 key 插一条样例行（不落盘、不自动关、不占保留条数）。
+/// 负载不带时间戳：完成时刻与已用时都由前端取当前时刻算。
+#[tauri::command]
+pub fn preview_widget_completed(webview: Webview, app: AppHandle) -> Result<(), String> {
+    require_window(&webview, MAIN_OR_TRAY)?;
+    // 窗口不存在时 emit 只会静默丢掉，不如直接告诉用户为什么没反应
+    if app.get_webview_window(crate::widget::WIDGET_LABEL).is_none() {
+        return Err("悬浮窗没打开：先打开上面的「启用」再试".to_string());
+    }
+    let payload = serde_json::json!({
+        "agent": "dsh",
+        "name": "示例会话",
+        "label": "任务完成",
+        "state": "completed",
+        "durationMs": 125_000,
+    });
+    app.emit_to(crate::widget::WIDGET_LABEL, "bark://completed-preview", payload)
+        .map_err(|e| format!("推送样例失败: {e}"))
+}
+
 /// 设置页预览：临时点亮某个流光状态，几秒后自动恢复。
 ///
 /// 无视总开关——用户点预览就是想先看效果，不该被开关挡住。

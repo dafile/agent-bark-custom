@@ -622,6 +622,9 @@ export const api = {
   loadWidgetCompleted: () => invoke<WidgetCompletedItem[]>("load_widget_completed"),
   saveWidgetCompleted: (items: WidgetCompletedItem[]) =>
     invoke<void>("save_widget_completed", { items }),
+  /// 悬浮窗设置页「显示样例」：往悬浮窗插一条样例行，只为看清这条通知长什么样。
+  /// 样例行不落盘、不参与自动关闭、不占保留条数；点行尾的 × 就关掉
+  previewWidgetCompleted: () => invoke<void>("preview_widget_completed"),
   /// 打开主面板（悬浮窗双击 / 托盘菜单「显示主窗口」共用）：隐藏时居中显示并聚焦
   showPanel: () => invoke<void>("show_main_panel"),
 };

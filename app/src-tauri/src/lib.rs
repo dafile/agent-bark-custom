@@ -47,6 +47,7 @@ pub fn run() {
             commands::close_widget,
             commands::load_widget_completed,
             commands::save_widget_completed,
+            commands::preview_widget_completed,
             commands::show_main_panel,
             commands::reset_glow,
             commands::toggle_mute,
