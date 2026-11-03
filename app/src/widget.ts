@@ -120,6 +120,8 @@ const SAVE_DELAY_MS = 220;
 const HIDE_DELAY_MS = 5000;
 /** 淡入 / 淡出时长（CSS 过渡同值，见 widget.html） */
 const FADE_MS = 160;
+/** 右键菜单与窗口边缘之间的留白（撑窗时两边各留这么多，见 openMenu） */
+const MENU_PAD = 4;
 
 type StateColor = "thinking" | "waiting" | "completed" | "failed";
 
@@ -1169,6 +1171,8 @@ let menuOpen = false;
 let menuMoving = false;
 /** 菜单把窗口上移过时记住的原 y（逻辑像素），关闭菜单时还原；没动过为 null */
 let menuSavedY: number | null = null;
+/** 菜单把窗口临时左移（贴屏幕右边缘）时记住的原 x；没动过为 null */
+let menuSavedX: number | null = null;
 
 /**
  * 菜单操作串行化（互斥）：openMenu / closeMenu 各自整段排队执行，绝不交错。
@@ -1207,19 +1211,27 @@ async function openMenuImpl(cx: number, cy: number) {
   menuMoving = true; // 从这里到 closeMenu 还原完，窗口的移动都不是用户放置
   renderMenuState();
   menuEl.style.display = "block";
-  const mw = menuEl.offsetWidth;
-  const mh = menuEl.offsetHeight;
-  // 菜单顶边贴光标（Windows 惯例），横向夹在窗口内
-  const mx = Math.min(Math.max(cx, 4), Math.max(4, CARD_W - mw - 4));
+  const mw = Math.ceil(menuEl.offsetWidth);
+  const mh = Math.ceil(menuEl.offsetHeight);
+  /**
+   * 菜单至少要的窗口宽：卡片收缩后窗口可能只剩 56px（只看图标），菜单本身 132px+，
+   * 不把窗口撑开菜单就会被窗口边界直接裁掉（右键菜单显示不全）。
+   * 名字列打开时 cardW = 240 本来就够宽，needW 退化成 cardW，行为不变。
+   */
+  const needW = Math.max(cardW, mw + MENU_PAD * 2);
+  // 菜单顶边贴光标（Windows 惯例），横向夹在（撑开后的）窗口内
+  let mx = Math.min(Math.max(cx, MENU_PAD), Math.max(MENU_PAD, needW - mw - MENU_PAD));
   let my = cy + 2;
   let upShift = 0;
-  let needH = Math.round(my + mh + 4);
+  let leftShift = 0;
+  let needH = Math.round(my + mh + MENU_PAD);
   try {
     const mon = await currentMonitor();
     if (mon) {
       const scale = mon.scaleFactor;
       const pos = await win.outerPosition();
       const winTop = pos.y / scale;
+      const winLeft = pos.x / scale;
       const cursorY = winTop + cy;
       const screenBottom = (mon.position.y + mon.size.height) / scale;
       if (cursorY + mh + 6 > screenBottom) {
@@ -1229,22 +1241,30 @@ async function openMenuImpl(cx: number, cy: number) {
         // 别把窗口抬出屏幕顶
         upShift = Math.min(upShift, winTop - mon.position.y / scale);
         // 窗口上移 upShift 后，同一屏幕位置在窗口里的相对 y 变小
-        my = Math.max(4, cursorY - 2 - mh - (winTop - upShift));
-        needH = Math.round(my + mh + 4);
+        my = Math.max(MENU_PAD, cursorY - 2 - mh - (winTop - upShift));
+        needH = Math.round(my + mh + MENU_PAD);
+      }
+      // 窗口右边放不下菜单 → 临时把整个窗口左移（卡片会跟着左移一点，只在贴着屏幕右边缘时才发生）
+      const screenRight = (mon.position.x + mon.size.width) / scale;
+      if (needW > cardW && winLeft + needW > screenRight) {
+        leftShift = Math.min(needW - cardW, Math.max(0, winLeft + needW - screenRight));
+        // 窗口左移后光标在窗口里的相对 x 变大，菜单跟着挪回光标处
+        mx = Math.min(Math.max(cx + leftShift, MENU_PAD), Math.max(MENU_PAD, needW - mw - MENU_PAD));
       }
     }
-    if (upShift > 0 || needH > expandedH) {
-      if (upShift > 0) {
-        const pos = await win.outerPosition();
-        const scale = await win.scaleFactor();
-        // 只在还没记过时写入原 y（§1.18）：任何路径都不许把已上移的 y 当成原位置，
-        // 否则 closeMenu 会还原到错处
-        if (menuSavedY === null) menuSavedY = pos.y / scale;
-        await win.setPosition(new LogicalPosition(pos.x / scale, menuSavedY - upShift));
-      }
-      if (needH > expandedH) {
-        await win.setSize(new LogicalSize(cardW, needH));
-      }
+    if (upShift > 0 || leftShift > 0) {
+      const pos = await win.outerPosition();
+      const scale = await win.scaleFactor();
+      const wx = pos.x / scale;
+      const wy = pos.y / scale;
+      // 只在还没记过时写入原位置（§1.18）：任何路径都不许把已挪过的坐标当成原位置，
+      // 否则 closeMenu 会还原到错处
+      if (upShift > 0 && menuSavedY === null) menuSavedY = wy;
+      if (leftShift > 0 && menuSavedX === null) menuSavedX = wx;
+      await win.setPosition(new LogicalPosition((menuSavedX ?? wx) - leftShift, (menuSavedY ?? wy) - upShift));
+    }
+    if (needH > expandedH || needW > cardW) {
+      await win.setSize(new LogicalSize(needW, Math.max(needH, expandedH)));
     }
   } catch {
     /* 窗口几何操作失败就按原尺寸显示，菜单可能被裁一点，可接受 */
@@ -1261,12 +1281,14 @@ async function closeMenuImpl() {
   menuOpen = false;
   menuEl.style.display = "none";
   const savedY = menuSavedY;
+  const savedX = menuSavedX;
   menuSavedY = null;
+  menuSavedX = null;
   try {
-    if (savedY !== null) {
+    if (savedY !== null || savedX !== null) {
       const pos = await win.outerPosition();
       const scale = await win.scaleFactor();
-      await win.setPosition(new LogicalPosition(pos.x / scale, savedY));
+      await win.setPosition(new LogicalPosition(savedX ?? pos.x / scale, savedY ?? pos.y / scale));
     }
     await win.setSize(new LogicalSize(cardW, expandedH));
   } catch {
