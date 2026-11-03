@@ -92,6 +92,8 @@ const init: WidgetInit =
 let style: WidgetStyle = { ...DEFAULT_STYLE, ...(init.style ?? {}) };
 
 const CARD_W = init.width;
+/** 收缩后的最小窗口宽（只有图标 / 灯时别窄到看不见，也别窄到右键点不到） */
+const COMPACT_MIN_W = 56;
 const ROW_H = 26;
 const PAD_V = 12;
 /**
@@ -124,6 +126,11 @@ type StateColor = "thinking" | "waiting" | "completed" | "failed";
 let pinned = init.pinned;
 let dragging = false;
 /** 卡片高度（随行数变化），窗口尺寸跟随它 */
+/**
+ * 卡片**实际**宽度：名字列关掉时按内容收缩（见 render 里的量宽），窗口宽度跟着它走。
+ * 固定 240 只适用于「有名字列」的情况——没有名字还留满宽，图标与状态之间会空出一大片。
+ */
+let cardW = CARD_W;
 let expandedH = IDLE_H;
 
 /**
@@ -752,16 +759,19 @@ function render() {
   // 重建即收起——下次 mouseover 会按新行重新排（见 widget-tip.ts 的时序说明）
   hideRowTip();
   const list = currentRows();
+  // 名字列关掉时，占位父行（父会话不在快照里时补的那行）只剩下一个孤零零的灯：
+  // 它本来就没有图标，名字再一关就只是个空行，留着等于凭空多一行空白，直接不画
+  const shown = style.show_name ? list : list.filter((r) => !r.placeholder);
   // 主题 / 背景可能在两次渲染之间变了（跟随系统切换、设置页热更新），每帧重新落一遍 CSS 变量
   applyStyle();
   // 已完成分栏：按设置截断。completed_keep = 0 就等于旧行为（完成即消失）
   const done = style.completed_keep > 0 ? completed.slice(0, Math.floor(style.completed_keep)) : [];
-  if (!list.length && !done.length) {
+  if (!shown.length && !done.length) {
     appEl.innerHTML = `<div class="card"><div class="row-item idle"><img src="${logo}" alt="" /><span>空闲 · 没有进行中的会话</span></div></div>`;
   } else {
     appEl.innerHTML =
       `<div class="card">` +
-      list
+      shown
         .map((r) => {
           // 子代理行：行首 ↳（层级缩进内联给出——深度是数据，不是样式），
           // 名字与状态由 CSS 弱化（见 widget.html 的 .row-item.sub）。
@@ -783,7 +793,9 @@ function render() {
             r.subagent || r.placeholder ? "" : `<span class="agent-icon">${agentIcon(r.agent)}</span>`;
           // 工作区名走悬停提示（data-tip，由 widget-tip.ts 的委托监听消费）：
           // 空串 = 该行没什么可补充的，不提示
-          const tip = r.tip ? ` data-tip="${escapeHtml(r.tip)}"` : "";
+          // 悬停提示也是一段文字：名字列关掉（= 只想看图标）时不再挂提示，
+          // 否则鼠标一停就浮出工作区名，等于「隐藏文字」没做到
+          const tip = style.show_name && r.tip ? ` data-tip="${escapeHtml(r.tip)}"` : "";
           const cls = `${r.subagent ? " sub" : ""}${r.placeholder ? " placeholder" : ""}`;
           // 已用时：从本回合 started_at 起算，每秒由 tick() 只改这个文字节点（不重建 DOM）。
           // 拿不到开始时刻（占位行 / widget 刚启动还没见过这个会话）显示「—」，不编数字
@@ -809,7 +821,7 @@ function render() {
         ? `<div class="sep"></div>` +
           done
             .map((c) => {
-              const tip = c.tip ? ` data-tip="${escapeHtml(c.tip)}"` : "";
+              const tip = style.show_name && c.tip ? ` data-tip="${escapeHtml(c.tip)}"` : "";
               const elapsed = `<span class="elapsed static">${c.durationMs != null ? fmtElapsed(c.durationMs) : "—"}</span>`;
               return (
                 `<div class="row-item done${c.state === "failed" ? " failed" : ""}"${tip}>` +
@@ -824,8 +836,15 @@ function render() {
         : "") +
       `</div>`;
   }
+  // 量一次卡片实际宽度：名字列关掉时 .card 是 width:max-content（见 widget.html），
+  // 内容有多宽卡片就多宽；名字在时仍是 --card-w，量到的就是 240。窗口宽度取这个值，
+  // 「只看图标」才真的收缩成一条小条，而不是 240 宽里空出一大片
+  const cardEl = appEl.querySelector(".card");
+  const measured = cardEl ? Math.ceil(cardEl.getBoundingClientRect().width) : CARD_W;
+  cardW = Math.max(COMPACT_MIN_W, Math.min(CARD_W, measured || CARD_W));
+
   // 全部行都展示（不折叠）：卡片高度 = 行数 × 行高（+ 有完成分栏时的一条分隔线），行多了卡片就长
-  const bodyRows = list.length + done.length;
+  const bodyRows = shown.length + done.length;
   expandedH = bodyRows ? PAD_V + bodyRows * ROW_H + (done.length ? SEP_H : 0) : IDLE_H;
 
   void syncWindowSize().catch((e) => console.warn("同步悬浮窗尺寸失败：", e));
@@ -844,7 +863,7 @@ function render() {
 
 async function syncWindowSize() {
   if (menuOpen) return; // 菜单把窗口撑大过，尺寸由 closeMenu 还原，别在这儿缩回去
-  await win.setSize(new LogicalSize(CARD_W, expandedH));
+  await win.setSize(new LogicalSize(cardW, expandedH));
 }
 
 // ---- 自动隐藏（安静即隐、有事即现）----
@@ -1224,7 +1243,7 @@ async function openMenuImpl(cx: number, cy: number) {
         await win.setPosition(new LogicalPosition(pos.x / scale, menuSavedY - upShift));
       }
       if (needH > expandedH) {
-        await win.setSize(new LogicalSize(CARD_W, needH));
+        await win.setSize(new LogicalSize(cardW, needH));
       }
     }
   } catch {
@@ -1249,7 +1268,7 @@ async function closeMenuImpl() {
       const scale = await win.scaleFactor();
       await win.setPosition(new LogicalPosition(pos.x / scale, savedY));
     }
-    await win.setSize(new LogicalSize(CARD_W, expandedH));
+    await win.setSize(new LogicalSize(cardW, expandedH));
   } catch {
     /* 窗口可能已被销毁（右键 → 关闭悬浮窗） */
   }

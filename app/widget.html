@@ -230,6 +230,18 @@
       */
       .hide-name .name,
       .hide-name .idle span { display: none; }
+      /*
+        关掉名字列 = 只想看图标：状态/用时不再贴右。margin-left:auto 在名字消失后会把
+        状态推到窗口最右边，图标与状态之间空出一大片——所以这里改回紧跟图标。
+        卡片同时按内容收缩（width:max-content），窗口宽度由 widget.ts 量出来跟着变
+        （见 render 里的量宽与 syncWindowSize）；min-width 兜住底，别窄到点不到右键。
+      */
+      .hide-name .state { margin-left: 0; }
+      .hide-name .card {
+        width: max-content;
+        min-width: 56px;
+        max-width: var(--card-w);
+      }
       .hide-state .state .label { display: none; }
       .hide-dot .state .dot { display: none; }
       .hide-state.hide-dot .state { display: none; }
