@@ -819,17 +819,18 @@ function render() {
               // 完成行也要挂 agent 图标：「谁完成了」和进行中的行是同一个问题，
               // 只留一个绿点就得靠猜（名字列关掉时更没处猜）
               const icon = `<span class="agent-icon">${agentIcon(c.agent)}</span>`;
-              // 完成时刻（HH:MM）默认显示：定时关闭、回迁判断都以它为准，用户也该看得见
+              // 完成时刻（HH:MM）紧跟图标（用户要求：几点完成靠左贴图标，用了多久靠右贴状态灯）。
+              // 它和「显示已用时」互不影响：两个开关各管自己的元素，同时开就同时显示。
               const finished = style.show_finished_at
                 ? `<span class="finished">${fmtClock(c.finishedAt)}</span>`
                 : "";
               return (
                 `<div class="row-item done${c.state === "failed" ? " failed" : ""}"${tip}>` +
                 icon +
+                finished +
                 `<span class="name">${escapeHtml(c.name)}</span>` +
                 `<span class="state ${c.state}"><i class="dot"></i><span class="label">${escapeHtml(c.label)}</span></span>` +
                 elapsed +
-                finished +
                 `<button type="button" class="row-x" data-done-key="${escapeHtml(c.key)}" title="关闭这条通知" aria-label="关闭这条通知">×</button>` +
                 `</div>`
               );

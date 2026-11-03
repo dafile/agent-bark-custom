@@ -18,7 +18,11 @@ const loadError = ref("");
 const SHOW_TOGGLES: { key: "show_name" | "show_state" | "show_elapsed" | "show_dot"; label: string; tip: string }[] = [
   { key: "show_name", label: "显示名称", tip: "会话名 / 工作区名；关掉后只留 agent 图标" },
   { key: "show_state", label: "显示状态文字", tip: "思考中 / 执行工具 / 等待确认 / 任务完成…；关掉后只留状态灯" },
-  { key: "show_elapsed", label: "显示已用时", tip: "进行中的行逐秒走，已完成的行定格在完成那一刻" },
+  {
+    key: "show_elapsed",
+    label: "显示已用时",
+    tip: "进行中的行逐秒走，已完成的行定格在完成那一刻；与「显示完成时刻」互不影响",
+  },
   { key: "show_dot", label: "显示状态灯", tip: "四态圆点：思考（蓝）/ 等待（橙）/ 完成（绿）/ 失败（红）" },
 ];
 
@@ -26,7 +30,8 @@ const COMPLETED_KEEP_TIP =
   "任务完成 / 失败后不立刻消失，沉到卡片底部单独一栏：灯转成完成色、用时长定格。" +
   "同一个会话重新开跑时，这条通知回迁成进行中的行，用时从 0 重新算。0 = 不保留（完成即消失）";
 const FINISHED_AT_TIP =
-  "已完成的行右端显示几点完成的（HH:MM）；进行中的行不显示。关掉后只剩用时长";
+  "已完成的行在 agent 图标右边显示几点完成的（HH:MM），进行中的行不显示。" +
+  "它和「显示已用时」是两件独立的事，可以同时开：时刻贴图标、用时贴状态灯";
 
 const COMPLETED_DISMISS_TIP =
   "完成通知自动消失的时间；鼠标靠近时行尾的 × 可以立即关掉。0 = 一直留着，只手动关";
