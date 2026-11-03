@@ -305,11 +305,14 @@ struct WidgetPatch {
     show_elapsed: Option<bool>,
     show_finished_at: Option<bool>,
     show_dot: Option<bool>,
+    click_activate: Option<bool>,
     completed_keep: Option<u32>,
     completed_dismiss_sec: Option<u64>,
     bg: Option<String>,
     bg_opacity: Option<f64>,
     bg_custom: Option<String>,
+    font_size: Option<f64>,
+    font_color: Option<String>,
 }
 
 impl ConfigPatch {
@@ -345,6 +348,9 @@ impl ConfigPatch {
             if let Some(v) = value.show_dot {
                 current.widget.show_dot = v;
             }
+            if let Some(v) = value.click_activate {
+                current.widget.click_activate = v;
+            }
             if let Some(v) = value.completed_keep {
                 // 上限 20：卡片高度 = 行数 × 26px，再多就不是「悬浮窗」了
                 current.widget.completed_keep = v.min(20);
@@ -363,6 +369,12 @@ impl ConfigPatch {
             }
             if let Some(v) = value.bg_custom {
                 current.widget.bg_custom = crate::widget::canon_hex(&v).unwrap_or_else(|| current.widget.bg_custom.clone());
+            }
+            if let Some(v) = value.font_size {
+                current.widget.font_size = crate::widget::clamp_font_size(v);
+            }
+            if let Some(v) = value.font_color {
+                current.widget.font_color = crate::widget::canon_font_color(&v);
             }
         }
     }
@@ -449,6 +461,20 @@ pub async fn set_widget_pinned(webview: Webview, state: State<'_, Arc<AppState>>
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 悬浮窗点 agent 图标：把这个 agent 的桌面窗口提到前台（只到窗口级，不跳会话）。
+///
+/// 失败文案（「没启动」/「在运行但没有窗口」）由 crate::activate 给出，前端直接浮在
+/// 那一行上——所以判断口径只在那边维护一份。
+#[tauri::command]
+pub async fn activate_agent_window(webview: Webview, agent: String) -> Result<(), String> {
+    require_window(&webview, WIDGET_ONLY)?;
+    // EnumWindows / SetForegroundWindow 是同步 Win32 调用（毫秒级），
+    // 但等前台线程放行偶发会慢一拍，放 spawn_blocking 免得占住 tokio 工作线程
+    tokio::task::spawn_blocking(move || crate::activate::activate(&agent))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 悬浮窗右键菜单「关闭悬浮窗」：等价于把开关关掉（落盘 + 销毁窗口）。

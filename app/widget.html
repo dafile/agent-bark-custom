@@ -36,11 +36,21 @@
            这里只是首帧（脚本还没跑）的兜底 */
         --card-bg: rgba(29, 29, 32, 0.92);
         --card-border: rgba(51, 51, 56, 0.95);
+        /*
+          字号与字体颜色（设置页「外观」里可改，见 widget.ts 的 applyStyle）：
+
+          --fs 是"名字"的字号，其余文字按它相对缩放（sub -1px、状态 -1px、用时 -1.5px），
+          默认 12px 时与旧版逐像素一致。用户把 --fg 写在行内样式上时会盖掉这里的默认值，
+          所以下面那些浅色主题的文字色覆盖**必须删干净**，否则浅色下选了颜色也不生效。
+        */
+        --fs: 12px;
+        --fg: #e8e8ea;
       }
       :root[data-theme="light"] {
         color-scheme: light;
         --card-bg: rgba(255, 255, 255, 0.94);
         --card-border: rgba(213, 213, 220, 0.95);
+        --fg: #232327;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -90,12 +100,9 @@
         是这张卡片的第一信息。层级用记号表达不占宽度。
       */
       .row-item.sub .name {
-        font-size: 11px;
+        font-size: calc(var(--fs) - 1px);
         font-weight: 550;
-        color: color-mix(in srgb, #e8e8ea 80%, transparent);
-      }
-      :root[data-theme="light"] .row-item.sub .name {
-        color: color-mix(in srgb, #232327 80%, transparent);
+        color: color-mix(in srgb, var(--fg) 80%, transparent);
       }
       /* ↳ 记号：负右边距吃掉行 gap，几乎不占宽度（卡片只有 240px 宽） */
       .tree {
@@ -123,15 +130,15 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 12px;
+        font-size: var(--fs);
         font-weight: 600;
-        color: #e8e8ea;
+        color: var(--fg);
       }
       .state {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        font-size: 11px;
+        font-size: calc(var(--fs) - 1px);
         white-space: nowrap;
         /* 把状态 / 用时 / × 一起推到行尾：名字列靠左、不随内容长度抖动；
            关掉名字（.hide-name）后它们仍然贴右 */
@@ -148,7 +155,7 @@
       .state.waiting { color: #f0883e; } .state.waiting .dot { background: #f0883e; }
       .state.completed { color: #3fb950; } .state.completed .dot { background: #3fb950; }
       .state.failed { color: #f85149; } .state.failed .dot { background: #f85149; }
-      :root[data-theme="light"] .name { color: #232327; }
+      /* 名字的颜色走 --fg（浅色主题的默认值在 :root 上），这里不再单列覆盖 */
       :root[data-theme="light"] .state.thinking { color: #0969da; }
       :root[data-theme="light"] .state.thinking .dot { background: #0969da; }
       :root[data-theme="light"] .state.waiting { color: #bc4c00; }
@@ -165,23 +172,22 @@
       .elapsed {
         flex-shrink: 0;
         margin-left: -2px;
-        font-size: 10.5px;
+        font-size: calc(var(--fs) - 1.5px);
         font-variant-numeric: tabular-nums;
-        color: #7d7d87;
+        /* 比名字淡两档：主信息是「谁 / 在干什么」，用了多久是备注 */
+        color: color-mix(in srgb, var(--fg) 50%, transparent);
       }
-      :root[data-theme="light"] .elapsed { color: #8a8a94; }
       /*
         完成时刻（HH:MM）：等宽数字、比用时更淡一档——同一条完成行里「用了多久」
         是主信息，「几点完成的」是备注。宽度固定 5 个字符（9:05），不随分钟数抖动。
       */
       .finished {
         flex-shrink: 0;
-        font-size: 10.5px;
+        font-size: calc(var(--fs) - 1.5px);
         font-variant-numeric: tabular-nums;
-        color: #7d7d87;
+        color: color-mix(in srgb, var(--fg) 50%, transparent);
         opacity: 0.85;
       }
-      :root[data-theme="light"] .finished { color: #8a8a94; }
 
       /*
         已完成分栏：与进行中列表之间一条分隔线（高度 = widget.ts 的 SEP_H，改一处一起改），
@@ -204,8 +210,7 @@
       }
       :root[data-theme="light"] .sep::before { background: rgba(0, 0, 0, 0.09); }
       /* 完成行比进行中安静一档：名字不加粗压过上面的会话 */
-      .row-item.done .name { font-weight: 500; color: #d6d6da; }
-      :root[data-theme="light"] .row-item.done .name { color: #3a3a40; }
+      .row-item.done .name { font-weight: 500; color: color-mix(in srgb, var(--fg) 85%, transparent); }
 
       /*
         手动关闭按钮：鼠标靠近卡片就淡出来（用户要求「凑近边缘时出现」），
@@ -260,6 +265,31 @@
       .hide-finished .finished { display: none; }
 
       /*
+        点 agent 图标切窗口（.click-icon = 设置里的开关关着时 class 不在）：
+        手型 + 悬停提亮，告诉用户这个图标能点。图标本身没有边框（卡片里 15px 的
+        小图加边框会很吵），提亮一档就够。
+      */
+      .click-icon .agent-icon[data-agent] { cursor: pointer; }
+      .click-icon .agent-icon[data-agent]:hover { filter: brightness(1.25); }
+
+      /*
+        一次性动作提示（点图标的回执：「Codex 没启动」之类），占卡片里的一整行，
+        由 widget.ts 的 showFlash 挂上去、1.8 秒后自己消失。
+        用卡片内的行而不是 #row-tip：那个跟鼠标是否停在行上耦合，手一移就没；
+        也不用主窗口的 toast——眼睛正看着卡片。
+      */
+      .flash .flash-text {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: calc(var(--fs) - 1px);
+        color: #f0883e;
+      }
+      :root[data-theme="light"] .flash .flash-text { color: #b45309; }
+
+      /*
         行悬停提示（工作区名）：独立 DOM，不是卡片的子元素——窗口恰好是卡片大小，
         画在卡片内的提示会被窗口边界裁掉。样式对齐主面板的 .tooltip
         （style.css），但配色用卡片这套（widget.html 不引 style.css）。
@@ -306,7 +336,7 @@
 
       .idle {
         color: #9a9aa2;
-        font-size: 12px;
+        font-size: var(--fs);
       }
       .idle img {
         width: 16px;

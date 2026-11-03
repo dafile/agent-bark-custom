@@ -53,11 +53,17 @@ interface WidgetStyle {
   show_elapsed: boolean;
   show_finished_at: boolean;
   show_dot: boolean;
+  /** 点 agent 图标把这个 agent 的桌面窗口提到前台（只到窗口级，不跳会话） */
+  click_activate: boolean;
   completed_keep: number;
   completed_dismiss_sec: number;
   bg: string;
   bg_opacity: number;
   bg_custom: string;
+  /** 字号（9–14px）：名字按它渲染，其余文字按比例跟着缩 */
+  font_size: number;
+  /** 字体颜色 #rrggbb；空串 = 跟随主题 */
+  font_color: string;
 }
 
 const DEFAULT_STYLE: WidgetStyle = {
@@ -66,11 +72,14 @@ const DEFAULT_STYLE: WidgetStyle = {
   show_elapsed: true,
   show_finished_at: true,
   show_dot: true,
+  click_activate: true,
   completed_keep: 5,
   completed_dismiss_sec: 60,
   bg: "auto",
   bg_opacity: 0.92,
   bg_custom: "#1d1d20",
+  font_size: 12,
+  font_color: "",
 };
 
 /** Rust 建窗时经 initialization_script 注入的初始参数 */
@@ -115,6 +124,18 @@ const SEP_H = 9;
 const SAVE_DELAY_MS = 220;
 /** 右键菜单与窗口边缘之间的留白（撑窗时两边各留这么多，见 openMenu） */
 const MENU_PAD = 4;
+/** 卡片上一次性的动作提示（点图标的回执）显示多久 */
+const FLASH_MS = 1800;
+/**
+ * 判定「这一下是点图标还是拖窗口」的位移阈值（屏幕物理像素，横竖相加）。
+ * 手抖一般 <3px；真拖动时 WebView2 根本收不到 mouseup（见 mousedown 那段注释），
+ * 所以这里主要挡的是「按住没动够就松手的小幅拖拽」，宁可少触发也别误吞拖动。
+ */
+const CLICK_SLOP_PX = 5;
+/** 同一次按下的 mouseup / click 双触发之间的最小间隔 */
+const ACTIVATE_THROTTLE_MS = 400;
+/** 按下到松手超过这么久就不算点击了（拖完再松手的情况） */
+const CLICK_MAX_MS = 800;
 
 type StateColor = "thinking" | "waiting" | "completed" | "failed";
 
@@ -127,6 +148,23 @@ let dragging = false;
  */
 let cardW = CARD_W;
 let expandedH = IDLE_H;
+
+/**
+ * 卡片上的一次性提示（点图标的回执：「Codex 没启动」之类），null = 不显示。
+ * 用卡片内的一行而不是 #row-tip：那个跟「鼠标是否停在行上」耦合，手一移就没了；
+ * 也不用主窗口的 toast——这是点图标的即时反馈，眼睛正看着卡片。
+ */
+let flash: string | null = null;
+let flashTimer = 0;
+
+/**
+ * 按下时记下的 agent 图标（松手时判它算不算一次点击，见 document 的 mouseup）。
+ * 不能像 × 那样在 mousedown 里直接 return：卡片只剩图标时，「按住图标拖窗」
+ * 是最自然的拖法，一 return 就拖不动了。
+ */
+let iconPress: { el: HTMLElement; x: number; y: number; at: number } | null = null;
+/** 上一次切窗口的时刻：同一次按下的 mouseup / click 只算一次 */
+let lastActivateAt = 0;
 
 /**
  * 上一帧「是否存在多个工作区」的判定（由 [`currentRows`] 每次渲染更新）。
@@ -803,6 +841,17 @@ function applyStyle() {
   root.classList.toggle("hide-elapsed", !style.show_elapsed);
   root.classList.toggle("hide-finished", !style.show_finished_at);
   root.classList.toggle("hide-dot", !style.show_dot);
+  // 点图标切窗口的开关只影响「图标能不能点」的观感（手型 + 悬停提亮），
+  // 真正的拦截在 activateIcon 里——开关关掉时点了什么也不会发生
+  root.classList.toggle("click-icon", style.click_activate);
+  // 字号走 CSS 变量：widget.html 里名字用 var(--fs)，状态 / 用时按它相对缩放。
+  // 后端已夹过 9–14，这里再夹一遍兜住「旧版 Rust 不带这个字段」的默认值
+  const fs = Number(style.font_size);
+  root.style.setProperty("--fs", `${Number.isFinite(fs) ? Math.min(14, Math.max(9, fs)) : 12}px`);
+  // 字体颜色：空串（或不是 #rrggbb）= 跟随主题，删掉行内变量让 :root / 浅色主题的默认值接管
+  const fg = typeof style.font_color === "string" ? style.font_color : "";
+  if (/^#[0-9a-fA-F]{6}$/.test(fg)) root.style.setProperty("--fg", fg);
+  else root.style.removeProperty("--fg");
   const { bg, border } = bgCss();
   root.style.setProperty("--card-bg", bg);
   root.style.setProperty("--card-border", border);
@@ -820,7 +869,7 @@ function render() {
   applyStyle();
   // 已完成分栏：按设置截断。completed_keep = 0 就等于旧行为（完成即消失）
   const done = style.completed_keep > 0 ? completed.slice(0, Math.floor(style.completed_keep)) : [];
-  if (!shown.length && !done.length) {
+  if (!shown.length && !done.length && !flash) {
     appEl.innerHTML = `<div class="card"><div class="row-item idle"><img src="${logo}" alt="" /><span>空闲 · 没有进行中的会话</span></div></div>`;
   } else {
     appEl.innerHTML =
@@ -843,8 +892,12 @@ function render() {
           const mark = r.subagent ? `<span class="tree">↳</span>` : "";
           // 占位父行与子代理行都不放图标：子代理的父行就在正上方，同一棵树必然同 agent；
           // 占位行则根本不知道是哪个 agent 的会话（它不在快照里）
+          // data-agent 给「点图标切窗口」用（见 document 的 mouseup）：图标上带着是哪个 agent，
+          // 点它才知道要提谁的窗口
           const icon =
-            r.subagent || r.placeholder ? "" : `<span class="agent-icon">${agentIcon(r.agent)}</span>`;
+            r.subagent || r.placeholder
+              ? ""
+              : `<span class="agent-icon" data-agent="${escapeHtml(r.agent)}">${agentIcon(r.agent)}</span>`;
           // 工作区名走悬停提示（data-tip，由 widget-tip.ts 的委托监听消费）：
           // 空串 = 该行没什么可补充的，不提示
           // 悬停提示也是一段文字：名字列关掉（= 只想看图标）时不再挂提示，
@@ -879,7 +932,7 @@ function render() {
               const elapsed = `<span class="elapsed static">${c.durationMs != null ? fmtElapsed(c.durationMs) : "—"}</span>`;
               // 完成行也要挂 agent 图标：「谁完成了」和进行中的行是同一个问题，
               // 只留一个绿点就得靠猜（名字列关掉时更没处猜）
-              const icon = `<span class="agent-icon">${agentIcon(c.agent)}</span>`;
+              const icon = `<span class="agent-icon" data-agent="${escapeHtml(c.agent)}">${agentIcon(c.agent)}</span>`;
               // 完成时刻（HH:MM）紧跟图标（用户要求：几点完成靠左贴图标，用了多久靠右贴状态灯）。
               // 它和「显示已用时」互不影响：两个开关各管自己的元素，同时开就同时显示。
               const finished = style.show_finished_at
@@ -898,6 +951,8 @@ function render() {
             })
             .join("")
         : "") +
+      // 一次性提示（点图标的回执）排在最后一行，FLASH_MS 后自动收起
+      (flash ? `<div class="row-item flash"><span class="flash-text">⚠ ${escapeHtml(flash)}</span></div>` : "") +
       `</div>`;
   }
   // 量一次卡片实际宽度：名字列关掉时 .card 是 width:max-content（见 widget.html），
@@ -908,7 +963,7 @@ function render() {
   cardW = Math.max(COMPACT_MIN_W, Math.min(CARD_W, measured || CARD_W));
 
   // 全部行都展示（不折叠）：卡片高度 = 行数 × 行高（+ 有完成分栏时的一条分隔线），行多了卡片就长
-  const bodyRows = shown.length + done.length;
+  const bodyRows = shown.length + done.length + (flash ? 1 : 0);
   expandedH = bodyRows ? PAD_V + bodyRows * ROW_H + (done.length ? SEP_H : 0) : IDLE_H;
 
   void syncWindowSize().catch((e) => console.warn("同步悬浮窗尺寸失败：", e));
@@ -971,6 +1026,11 @@ appEl.addEventListener("mousedown", (e) => {
     void api.showPanel().catch((err) => console.warn("打开主面板失败：", err)); // 双击：打开主面板（与托盘菜单「显示主窗口」同一条命令路径）
     return;
   }
+  // 按下点是不是 agent 图标：先记下来，松手时（document 的 mouseup）再判「这算不算一次点击」。
+  // 这里**不能** return——卡片只剩图标时，按住图标拖窗是最顺手的拖法，一 return 就拖不动了；
+  // 真拖动时拖拽循环会吞掉 mouseup（见下面的说明），点击自然不会被误判
+  const iconEl = (e.target as Element | null)?.closest?.(".agent-icon[data-agent]") as HTMLElement | null;
+  iconPress = iconEl ? { el: iconEl, x: e.screenX, y: e.screenY, at: Date.now() } : null;
   if (pinned) return;
   dragging = true;
   // startDragging 的 promise 要到 OS 拖拽循环结束才落定，天然就是「拖完了」信号
@@ -985,13 +1045,56 @@ appEl.addEventListener("mousedown", (e) => {
       schedulePositionSave();
     });
 });
-document.addEventListener("mouseup", () => {
+document.addEventListener("mouseup", (e) => {
+  // 点图标切窗口：真假点击在这里分辨。真拖动时 WebView2 收不到这次 mouseup（见上），
+  // 收得到的都是「按一下就走」——再用位移与时长挡掉手抖、小幅拖拽残留
+  const press = iconPress;
+  iconPress = null;
+  if (press && Date.now() - press.at <= CLICK_MAX_MS) {
+    const drift = Math.abs(e.screenX - press.x) + Math.abs(e.screenY - press.y);
+    if (drift <= CLICK_SLOP_PX) void activateIcon(press.el);
+  }
   if (!dragging) return;
   dragging = false;
   // 兜底路径（主路径是 startDragging 的 .finally，见上面 mousedown 处理器）：
   // 等 OS 拖拽循环安静下来再读最终位置（松手瞬间 outerPosition 可能还没落定）
   schedulePositionSave();
 });
+
+/**
+ * 点 agent 图标：把这个 agent 的桌面窗口提到前台。
+ *
+ * 只到窗口级——会话级深链三家里只有 Codex 支持（codex://threads/<id>），ZCode 只能开到
+ * 工程、dsh 只能聚焦窗口（见 activate.rs 的模块注释），做一半反而更难解释，所以统一提窗口。
+ *
+ * 失败（没启动 / 在运行但没窗口 / 系统不给切前台）就把后端的中文原因浮在卡片上：
+ * 悬浮窗是 focusable(false) 的，没有 toast 也没有焦点可抢，提示只能写在卡片里。
+ */
+async function activateIcon(icon: HTMLElement) {
+  if (!style.click_activate) return;
+  const agent = icon.dataset.agent;
+  if (!agent) return;
+  // 固定位置时没有拖拽循环吞事件，同一次按下可能先后送来 mouseup 与 click
+  const now = Date.now();
+  if (now - lastActivateAt < ACTIVATE_THROTTLE_MS) return;
+  lastActivateAt = now;
+  try {
+    await api.activateAgentWindow(agent);
+  } catch (e) {
+    showFlash(String(e));
+  }
+}
+
+/** 卡片上的一次性提示（见 widget.html 的 .flash）：占一行，FLASH_MS 后自己收起 */
+function showFlash(text: string) {
+  window.clearTimeout(flashTimer);
+  flash = text;
+  render();
+  flashTimer = window.setTimeout(() => {
+    flash = null;
+    render();
+  }, FLASH_MS);
+}
 
 // 双击悬浮窗的动作并入上面的 mousedown（e.detail >= 2）——见那里的原因说明。
 

@@ -57,11 +57,14 @@ struct WidgetStyle {
     show_elapsed: bool,
     show_finished_at: bool,
     show_dot: bool,
+    click_activate: bool,
     completed_keep: u32,
     completed_dismiss_sec: u64,
     bg: String,
     bg_opacity: f64,
     bg_custom: String,
+    font_size: f64,
+    font_color: String,
 }
 
 /// 合法的背景预设 id（与前端 widget.ts 的 BG_PRESETS 一一对应，改一处要一起改）。
@@ -106,6 +109,21 @@ pub fn canon_hex(raw: &str) -> Option<String> {
     }
 }
 
+/// 字号归一：夹到 9–14px（再小读不清，再大 240px 的卡片放不下名字 + 状态 + 时长），
+/// 非有限值回落 12（旧版写死的字号）。
+pub fn clamp_font_size(raw: f64) -> f64 {
+    if !raw.is_finite() {
+        return 12.0;
+    }
+    raw.clamp(9.0, 14.0)
+}
+
+/// 字体颜色归一：只收 #rrggbb（设置页的颜色选择器只会给这个），
+/// 其它一律回落空串 = 跟随主题。不把脏值写进配置，也不让它漏到 CSS 变量里。
+pub fn canon_font_color(raw: &str) -> String {
+    canon_hex(raw).unwrap_or_default()
+}
+
 /// 由配置生成下发用的样式（归一在这里统一做一次，前端拿到的永远是合法值）
 fn style_of(cfg: &WidgetConfig) -> WidgetStyle {
     WidgetStyle {
@@ -114,11 +132,14 @@ fn style_of(cfg: &WidgetConfig) -> WidgetStyle {
         show_elapsed: cfg.show_elapsed,
         show_finished_at: cfg.show_finished_at,
         show_dot: cfg.show_dot,
+        click_activate: cfg.click_activate,
         completed_keep: cfg.completed_keep.min(20),
         completed_dismiss_sec: cfg.completed_dismiss_sec.min(3600),
         bg: canon_bg(&cfg.bg).to_string(),
         bg_opacity: clamp_opacity(cfg.bg_opacity),
         bg_custom: canon_hex(&cfg.bg_custom).unwrap_or_else(|| "#1d1d20".to_string()),
+        font_size: clamp_font_size(cfg.font_size),
+        font_color: canon_font_color(&cfg.font_color),
     }
 }
 

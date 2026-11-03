@@ -411,6 +411,11 @@ export interface WidgetConfig {
   show_finished_at: boolean;
   /** 显示状态灯（四态圆点） */
   show_dot: boolean;
+  /**
+   * 点 agent 图标把这个 agent 的桌面窗口提到前台（只到窗口级，不跳会话）。
+   * 关掉后图标就只是图标；开着时单击图标才触发，按住拖动卡片不受影响
+   */
+  click_activate: boolean;
   /** 已完成项最多保留几条（0 = 不保留） */
   completed_keep: number;
   /** 已完成项驻留秒数（0 = 常驻到手动关闭） */
@@ -421,6 +426,13 @@ export interface WidgetConfig {
   bg_opacity: number;
   /** 自定义背景色 #rrggbb（仅 bg = "custom"） */
   bg_custom: string;
+  /** 字号（9–14，单位 px）：名字按它渲染，状态 / 用时按比例跟着缩 */
+  font_size: number;
+  /**
+   * 字体颜色 #rrggbb；空串 = 跟随主题（深色 #e8e8ea / 浅色 #232327）。
+   * 只管「文字」，状态灯与状态文字的四态色是语义色，不跟着改
+   */
+  font_color: string;
 }
 
 /** 悬浮窗「已完成」分栏里的一条（后端只存不解释；字段口径见 widget.ts 的 CompletedRow） */
@@ -615,6 +627,11 @@ export const api = {
   saveWidgetPosition: (x: number, y: number) => invoke<void>("save_widget_position", { x, y }),
   /// 悬浮窗右键菜单「固定位置」开关（落盘到 widget.pinned，重启后保持）
   setWidgetPinned: (pinned: boolean) => invoke<void>("set_widget_pinned", { pinned }),
+  /**
+   * 悬浮窗点 agent 图标：把这个 agent 的桌面窗口提到前台（没启动时 reject 中文原因，
+   * 悬浮窗把这条文案浮在完成分栏下方）。只到窗口级——会话级深链只有 Codex 支持，见 activate.rs
+   */
+  activateAgentWindow: (agent: string) => invoke<void>("activate_agent_window", { agent }),
   /// 悬浮窗右键菜单「关闭悬浮窗」：关掉开关并销毁窗口；
   /// 主窗口的悬浮窗设置页经 bark://widget-closed 同步勾选态
   closeWidget: () => invoke<void>("close_widget"),

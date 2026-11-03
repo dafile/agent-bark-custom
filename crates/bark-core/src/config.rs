@@ -196,6 +196,11 @@ pub struct WidgetConfig {
     /// 显示状态灯（四态圆点）。关掉后靠文字 / 时长判断状态
     pub show_dot: bool,
 
+    // ---- 交互 ----
+    /// 点击行内 agent 图标 → 把该 agent 的桌面窗口提到前台（快开快关）。
+    /// 关掉后图标只是图标；拖动卡片不会误触（见 widget.ts 的位移判定）
+    pub click_activate: bool,
+
     // ---- 已完成分栏 ----
     /// 已完成项最多保留几条（含重启后恢复的）。0 = 不保留（回退旧行为：完成行瞬间消失）
     pub completed_keep: u32,
@@ -212,6 +217,10 @@ pub struct WidgetConfig {
     pub bg_opacity: f64,
     /// 自定义背景色（#rrggbb），仅 bg = "custom" 时生效
     pub bg_custom: String,
+    /// 悬浮窗字号（px，9–14）。名字按它渲染，其它元素等比缩（见 widget.html 的 --fs）
+    pub font_size: f64,
+    /// 字体颜色（#rrggbb）。空串 = 跟随主题配色（浅色/深色各自的那套）
+    pub font_color: String,
 }
 
 impl Default for WidgetConfig {
@@ -226,6 +235,8 @@ impl Default for WidgetConfig {
             show_elapsed: true,
             show_finished_at: true,
             show_dot: true,
+            // 默认开：点图标切窗口是这个悬浮窗最常用的动作之一
+            click_activate: true,
             // 5 条：一屏之内看得全，再多就该去主面板查了（卡片只有 240px 宽）
             completed_keep: 5,
             // 60s：够看清「哪个跑完、用了多久」，又不至于让卡片一直挂着
@@ -233,6 +244,10 @@ impl Default for WidgetConfig {
             bg: "auto".to_string(),
             bg_opacity: 0.92,
             bg_custom: "#1d1d20".to_string(),
+            // 12px = 旧版写死的字号，换成可调只是为了小屏/大屏都能看清
+            font_size: 12.0,
+            // 空串 = 不覆盖主题色：深浅两套配色各自都是调过的
+            font_color: String::new(),
         }
     }
 }

@@ -40,6 +40,19 @@ const PREVIEW_TIP =
   "往悬浮窗里插一条样例完成通知，只为看清这条通知当前长什么样（图标、完成时刻、用时、状态灯、背景）。" +
   "样例不落盘（重启就没了）、不参与自动关闭、也不占「保留条数」；连点只替换同一条，鼠标靠近行尾点 × 就关掉";
 
+const CLICK_TIP =
+  "单击卡片上的 agent 图标，把这个 agent 的桌面窗口提到最前——省得去任务栏里翻。" +
+  "只切窗口，不跳会话（会话级深链只有 Codex 支持，其余应用做不到，所以统一按窗口级处理）。" +
+  "没启动会直接在卡片上提示；按住图标拖动卡片也不会误触发。关掉后图标就只是图标";
+
+const FONT_TIP =
+  "卡片里名字的字号（9–14px）；状态、用时按它成比例缩放，行高不变。" +
+  "改完立刻生效，能放下的字变多、放不下的仍然省略";
+
+const FONT_COLOR_TIP =
+  "作用在名字与用时这类普通文字上；状态灯和「思考中 / 等待确认」的四态色是语义色，不跟着改。" +
+  "留空 = 跟随主题（深色用浅字、浅色用深字），换主题时自动变";
+
 const opacityPct = computed(() => Math.round((config.value?.widget.bg_opacity ?? 0.92) * 100));
 
 const BG_TIP =
@@ -92,6 +105,38 @@ async function changeNum(key: "completed_keep" | "completed_dismiss_sec", e: Eve
   el.value = String(next);
   if (next === before) return;
   if (!(await persist(key))) w[key] = before;
+}
+
+/** 字号：夹到 9–14（半像素粒度）再存，输入框回显的就是最终落盘值 */
+async function changeFontSize(e: Event) {
+  const w = config.value?.widget;
+  if (!w) return;
+  const el = e.target as HTMLInputElement;
+  const before = w.font_size;
+  const raw = Number(el.value);
+  const next = Number.isFinite(raw) ? Math.min(14, Math.max(9, Math.round(raw * 2) / 2)) : before;
+  w.font_size = next;
+  el.value = String(next);
+  if (next === before) return;
+  if (!(await persist("font_size"))) w.font_size = before;
+}
+
+async function setFontColor(e: Event) {
+  const w = config.value?.widget;
+  if (!w) return;
+  const before = w.font_color;
+  w.font_color = (e.target as HTMLInputElement).value;
+  if (w.font_color === before) return;
+  if (!(await persist("font_color"))) w.font_color = before;
+}
+
+/** 清空字体颜色 = 跟随主题（深色 / 浅色各有一套默认字色） */
+async function clearFontColor() {
+  const w = config.value?.widget;
+  if (!w || !w.font_color) return;
+  const before = w.font_color;
+  w.font_color = "";
+  if (!(await persist("font_color"))) w.font_color = before;
 }
 
 /** 「显示样例」：让后端插一条样例行（不落盘、不自动关、可点 × 关掉） */
@@ -300,6 +345,33 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <div class="group-title">交互</div>
+    <div class="card">
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">点击图标切换到前台</span>
+            <span v-tooltip="CLICK_TIP" class="help-mark" role="img" :aria-label="CLICK_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <label class="switch">
+          <input
+            type="checkbox"
+            :checked="config.widget.click_activate"
+            @change="toggle('click_activate', ($event.target as HTMLInputElement).checked)"
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+      <div class="hint mt-12">单击图标 = 把那个应用的窗口提到最前；没启动会在卡片上提示。拖动卡片不会误触发。</div>
+    </div>
+
     <div class="group-title">外观</div>
     <div class="card">
       <div class="setting-row">
@@ -359,6 +431,54 @@ onUnmounted(() => {
           <span class="hint opacity-val">{{ opacityPct }}%</span>
         </div>
       </div>
+      <div class="setting-row mt-12">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">字号</span>
+            <span v-tooltip="FONT_TIP" class="help-mark" role="img" :aria-label="FONT_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <div class="input-group input-tiny">
+          <input
+            type="number"
+            min="9"
+            max="14"
+            step="0.5"
+            :value="config.widget.font_size"
+            @change="changeFontSize($event)"
+          />
+          <span class="input-unit">px</span>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">字体颜色</span>
+            <span v-tooltip="FONT_COLOR_TIP" class="help-mark" role="img" :aria-label="FONT_COLOR_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <div class="font-color-cell">
+          <input
+            type="color"
+            class="color-input"
+            :value="config.widget.font_color || '#e8e8ea'"
+            @change="setFontColor($event)"
+          />
+          <button class="ghost" :disabled="!config.widget.font_color" @click="clearFontColor">跟随主题</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -414,4 +534,9 @@ onUnmounted(() => {
 .opacity-cell { display: flex; align-items: center; gap: 8px; }
 .opacity-range { width: 120px; accent-color: var(--brand); }
 .opacity-val { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.font-color-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 </style>

@@ -1,3 +1,4 @@
+mod activate;
 mod abort_watch;
 mod trae_abort_watch;
 mod commands;
@@ -44,6 +45,7 @@ pub fn run() {
             commands::list_monitors,
             commands::save_widget_position,
             commands::set_widget_pinned,
+            commands::activate_agent_window,
             commands::close_widget,
             commands::load_widget_completed,
             commands::save_widget_completed,
