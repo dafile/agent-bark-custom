@@ -30,12 +30,17 @@ const SHOW_TOGGLES: { key: "show_name" | "show_state" | "show_elapsed" | "show_d
 const COMPLETED_KEEP_TIP =
   "任务完成 / 失败后不立刻消失，沉到卡片底部单独一栏：灯转成完成色、用时长定格。" +
   "同一个会话重新开跑时，这条通知回迁成进行中的行，用时从 0 重新算。0 = 不保留（完成即消失）";
+const FINISHED_AT_TIP =
+  "已完成的行右端显示几点完成的（HH:MM）；进行中的行不显示。关掉后只剩用时长";
+
 const COMPLETED_DISMISS_TIP =
   "完成通知自动消失的时间；鼠标靠近时行尾的 × 可以立即关掉。0 = 一直留着，只手动关";
 
 const opacityPct = computed(() => Math.round((config.value?.widget.bg_opacity ?? 0.92) * 100));
 
-const BG_TIP = "窗口本身是透明的：卡片底色的不透明度就是「看得见的透明」。渐变预设同样透出桌面";
+const BG_TIP =
+  "窗口本身是透明的：卡片底色的不透明度就是「看得见的透明」。渐变预设同样透出桌面。" +
+  "「毛玻璃」是系统级的 acrylic 模糊，把卡片背后的桌面磨砂掉——不透明度越低，磨砂越明显";
 
 async function load() {
   loadError.value = "";
@@ -214,7 +219,7 @@ onUnmounted(() => {
           <span class="track"></span>
         </label>
       </div>
-      <div class="hint mt-12">四项全关 = 只剩 agent 图标与状态灯。</div>
+      <div class="hint mt-12">四项全关 = 只剩 agent 图标与状态灯（已完成行的完成时刻另有开关）。</div>
     </div>
 
     <div class="group-title">已完成</div>
@@ -267,6 +272,28 @@ onUnmounted(() => {
           />
           <span class="input-unit">秒</span>
         </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">显示完成时刻</span>
+            <span v-tooltip="FINISHED_AT_TIP" class="help-mark" role="img" :aria-label="FINISHED_AT_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <label class="switch">
+          <input
+            type="checkbox"
+            :checked="config.widget.show_finished_at"
+            @change="toggle('show_finished_at', ($event.target as HTMLInputElement).checked)"
+          />
+          <span class="track"></span>
+        </label>
       </div>
     </div>
 

@@ -15,12 +15,17 @@
 //! （widget.ts 的 `evaluateVisibility`，安静去抖后 hide、有关注行立即 show），
 //! Rust 侧只做两件事：auto_hide 开着时**建窗即隐藏**（登录不闪一下卡片），
 //! 以及配置热更新时把 `bark://widget-config` 推给已存在的窗口（不重建）。
+//!
+//! 背景「毛玻璃」（`bg = "acrylic"`）是唯一需要 Rust 动手的外观项：卡片底是桌面、
+//! 不是页面内容，CSS 的 backdrop-filter 在这里模糊不到任何东西，只能借 DWM 的
+//! acrylic（见 `apply_bg_effect`）。
 
 use crate::state::{read, AppState};
 use bark_core::WidgetConfig;
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use window_vibrancy::{apply_acrylic, clear_acrylic};
 
 /// 悬浮窗窗口 label（capabilities/widget.json 按它授权）
 pub const WIDGET_LABEL: &str = "widget";
@@ -52,6 +57,7 @@ struct WidgetStyle {
     show_name: bool,
     show_state: bool,
     show_elapsed: bool,
+    show_finished_at: bool,
     show_dot: bool,
     completed_keep: u32,
     completed_dismiss_sec: u64,
@@ -62,7 +68,17 @@ struct WidgetStyle {
 
 /// 合法的背景预设 id（与前端 widget.ts 的 BG_PRESETS 一一对应，改一处要一起改）。
 /// 未知值一律落回 auto（跟随主题）：手改 config.json 写错时卡片仍能正常显示。
-const BG_IDS: &[&str] = &["auto", "white", "black", "gray", "aurora", "sunset", "forest", "custom"];
+const BG_IDS: &[&str] = &[
+    "auto",
+    "acrylic",
+    "white",
+    "black",
+    "gray",
+    "aurora",
+    "sunset",
+    "forest",
+    "custom",
+];
 
 /// 背景 id 归一（未知 → auto）
 pub fn canon_bg(raw: &str) -> &'static str {
@@ -98,6 +114,7 @@ fn style_of(cfg: &WidgetConfig) -> WidgetStyle {
         show_name: cfg.show_name,
         show_state: cfg.show_state,
         show_elapsed: cfg.show_elapsed,
+        show_finished_at: cfg.show_finished_at,
         show_dot: cfg.show_dot,
         completed_keep: cfg.completed_keep.min(20),
         completed_dismiss_sec: cfg.completed_dismiss_sec.min(3600),
@@ -105,6 +122,56 @@ fn style_of(cfg: &WidgetConfig) -> WidgetStyle {
         bg_opacity: clamp_opacity(cfg.bg_opacity),
         bg_custom: canon_hex(&cfg.bg_custom).unwrap_or_else(|| "#1d1d20".to_string()),
     }
+}
+
+/// 毛玻璃预设的 id（与前端 widget.ts 的 bgCss 里 case "acrylic" 对应）。
+const BG_ACRYLIC: &str = "acrylic";
+
+/// 已经应用到窗口上的底色效果（背景 id）。重复 apply 会让画面闪一下，
+/// 所以只在真的换了预设时才动系统 API。
+static APPLIED_BG: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+/// 让窗口的**系统级**底色效果跟上 `bg`：只对「毛玻璃」有实际动作，其它预设清掉。
+///
+/// 为什么非得借系统 API：卡片底下是桌面，不是页面内容——CSS 的 backdrop-filter
+/// 在透明窗口上模糊不到任何东西。acrylic 是 DWM 合成层的模糊，能把窗口背后的桌面
+/// 磨砂掉，这才是「像苹果那样」的毛玻璃。
+///
+/// 代价（window-vibrancy 文档明说）：Win10 1903+ / Win11 上改窗口尺寸与拖动会掉帧，
+/// 是那个未公开 API 的锅。悬浮窗平时不动、只在行数变化时改高度，可以接受。
+fn apply_bg_effect(window: &tauri::WebviewWindow, bg: &str) {
+    let bg = canon_bg(bg);
+    let mut applied = match APPLIED_BG.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if *applied == Some(bg) {
+        return;
+    }
+    if bg == BG_ACRYLIC {
+        // tint 只给一点点（alpha 40）：色相由 CSS 的 --card-bg 出，这里只要那层模糊。
+        // 满色 tint 会让浅色主题发灰、深色主题发蓝，跟卡片对不上
+        let tint = match window.theme() {
+            Ok(tauri::Theme::Light) => (255, 255, 255, 40),
+            _ => (18, 18, 22, 40),
+        };
+        match apply_acrylic(window, Some(tint)) {
+            Ok(()) => tracing::info!("悬浮窗背景已切换为毛玻璃"),
+            Err(e) => tracing::warn!("毛玻璃背景启用失败（退化成普通半透明卡片）: {e}"),
+        }
+    } else if let Err(e) = clear_acrylic(window) {
+        tracing::warn!("清理毛玻璃背景失败: {e}");
+    }
+    *applied = Some(bg);
+}
+
+/// 窗口销毁后忘掉已应用的效果：下次建窗（哪怕还是毛玻璃）要重新 apply。
+fn reset_bg_effect() {
+    let mut applied = match APPLIED_BG.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *applied = None;
 }
 
 /// 对齐窗口与配置（配置开关翻转 / 保存配置后调用）：
@@ -121,6 +188,7 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
                 if let Some(w) = app.get_webview_window(WIDGET_LABEL) {
                     let _ = w.destroy();
                 }
+                reset_bg_effect();
             }
             return;
         }
@@ -134,6 +202,9 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
         // 窗口已在：只推配置变化（自动隐藏 + 显示项 / 完成分栏 / 外观），不重建窗口——
         // 重建会闪一下、还会丢右键菜单等前端瞬时状态
         let cfg = read(&state.config).widget.clone();
+        if let Some(w) = app.get_webview_window(WIDGET_LABEL) {
+            apply_bg_effect(&w, &cfg.bg);
+        }
         let _ = app.emit_to(
             WIDGET_LABEL,
             "bark://widget-config",
@@ -234,6 +305,10 @@ fn create(app: &AppHandle, cfg: &WidgetConfig) -> tauri::Result<()> {
         .inner_size(CARD_W, IDLE_H)
         .initialization_script(format!("window.__WIDGET_INIT__={init};"))
         .build()?;
+    // 建窗后立刻加效果：晚一帧就会先看到一个纯色卡片再变毛玻璃
+    if let Some(w) = app.get_webview_window(WIDGET_LABEL) {
+        apply_bg_effect(&w, &cfg.bg);
+    }
     tracing::info!("悬浮窗已创建（x={x}, y={y}, pinned={}, auto_hide={}）", cfg.pinned, cfg.auto_hide);
     Ok(())
 }

@@ -409,6 +409,8 @@ export interface WidgetConfig {
   show_state: boolean;
   /** 显示「已执行时长」：进行中的行逐秒走，已完成的行定格 */
   show_elapsed: boolean;
+  /** 已完成行显示完成时刻（HH:MM） */
+  show_finished_at: boolean;
   /** 显示状态灯（四态圆点） */
   show_dot: boolean;
   /** 已完成项最多保留几条（0 = 不保留） */
@@ -446,6 +448,7 @@ export interface WidgetCompletedItem {
  */
 export const WIDGET_BACKGROUNDS: { id: string; label: string; swatch: string }[] = [
   { id: "auto", label: "跟随主题", swatch: "linear-gradient(135deg, #2a2a30, #f2f2f5)" },
+  { id: "acrylic", label: "毛玻璃", swatch: "linear-gradient(135deg, rgba(120,170,255,.55), rgba(255,180,220,.55))" },
   { id: "white", label: "纯白", swatch: "linear-gradient(135deg, #ffffff, #ececf1)" },
   { id: "black", label: "纯黑", swatch: "linear-gradient(135deg, #101013, #26262c)" },
   { id: "gray", label: "石墨", swatch: "linear-gradient(135deg, #34363d, #4a4d56)" },

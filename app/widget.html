@@ -174,10 +174,24 @@
         color: #7d7d87;
       }
       :root[data-theme="light"] .elapsed { color: #8a8a94; }
+      /*
+        完成时刻（HH:MM）：等宽数字、比用时更淡一档——同一条完成行里「用了多久」
+        是主信息，「几点完成的」是备注。宽度固定 5 个字符（9:05），不随分钟数抖动。
+      */
+      .finished {
+        flex-shrink: 0;
+        font-size: 10.5px;
+        font-variant-numeric: tabular-nums;
+        color: #7d7d87;
+        opacity: 0.85;
+      }
+      :root[data-theme="light"] .finished { color: #8a8a94; }
 
       /*
         已完成分栏：与进行中列表之间一条分隔线（高度 = widget.ts 的 SEP_H，改一处一起改），
-        下面的每条都是一个 .row-item.done：完成色灯 + 名字 +「任务完成」+ 定格用时 + ×。
+        下面的每条都是一个 .row-item.done：
+        图标 + 名字 +「任务完成」（完成色灯）+ 定格用时 + 完成时刻 + ×。
+        图标与进行中的行同款：只留一个绿点分不出是谁完成的。
       */
       .sep {
         display: flex;
@@ -246,6 +260,7 @@
       .hide-dot .state .dot { display: none; }
       .hide-state.hide-dot .state { display: none; }
       .hide-elapsed .elapsed { display: none; }
+      .hide-finished .finished { display: none; }
 
       /*
         行悬停提示（工作区名）：独立 DOM，不是卡片的子元素——窗口恰好是卡片大小，

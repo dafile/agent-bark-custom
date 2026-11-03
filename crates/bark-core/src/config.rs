@@ -196,6 +196,8 @@ pub struct WidgetConfig {
     pub show_state: bool,
     /// 显示「已执行时长」：进行中的行逐秒走，已完成的行定格
     pub show_elapsed: bool,
+    /// 已完成行显示「完成时刻」（HH:MM）：知道哪条是刚跑完的，而不是只有用了多久
+    pub show_finished_at: bool,
     /// 显示状态灯（四态圆点）。关掉后靠文字 / 时长判断状态
     pub show_dot: bool,
 
@@ -207,7 +209,9 @@ pub struct WidgetConfig {
     pub completed_dismiss_sec: u64,
 
     // ---- 外观 ----
-    /// 背景预设 id：auto（跟随主题）| white | black | gray | aurora | sunset | forest | custom
+    /// 背景预设 id：auto（跟随主题）| acrylic（毛玻璃）| white | black | gray
+    /// | aurora | sunset | forest | custom。
+    /// acrylic 需要 Rust 侧给窗口加系统级模糊（见 widget.rs 的 apply_bg_effect）
     pub bg: String,
     /// 背景不透明度 0.2–1.0，乘在预设色的 alpha 上（1.0 = 预设原色）
     pub bg_opacity: f64,
@@ -226,6 +230,7 @@ impl Default for WidgetConfig {
             show_name: true,
             show_state: true,
             show_elapsed: true,
+            show_finished_at: true,
             show_dot: true,
             // 5 条：一屏之内看得全，再多就该去主面板查了（卡片只有 240px 宽）
             completed_keep: 5,

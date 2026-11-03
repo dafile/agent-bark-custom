@@ -55,6 +55,7 @@ interface WidgetStyle {
   show_name: boolean;
   show_state: boolean;
   show_elapsed: boolean;
+  show_finished_at: boolean;
   show_dot: boolean;
   completed_keep: number;
   completed_dismiss_sec: number;
@@ -67,6 +68,7 @@ const DEFAULT_STYLE: WidgetStyle = {
   show_name: true,
   show_state: true,
   show_elapsed: true,
+  show_finished_at: true,
   show_dot: true,
   completed_keep: 5,
   completed_dismiss_sec: 60,
@@ -432,6 +434,18 @@ function fmtElapsed(ms: number): string {
   return h > 0 ? h + ":" + two(m) + ":" + two(sec) : m + ":" + two(sec);
 }
 
+/**
+ * 完成时刻：HH:MM（24 小时）。
+ *
+ * 不写成「相对现在多久之前」：卡片刷新依赖的事件是稀疏的，相对时间会停在某个旧值上，
+ * 看着像刚完成。墙上时间永远不会过期。
+ */
+function fmtClock(ts: number): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
 /** 只保留设置里允许的条数（完成项上新、旧的被挤出去） */
 function trimCompleted() {
   const keep = Math.max(0, Math.floor(style.completed_keep));
@@ -707,7 +721,7 @@ function bgCss(): { bg: string; border: string } {
   // 0 = 完全透明（只剩图标与状态灯，窗口看不见）；1 = 实心。上限见 clampOpacity 的 Rust 侧
   const a = Math.min(1, Math.max(0, Number.isFinite(style.bg_opacity) ? style.bg_opacity : 0.92));
   const light = document.documentElement.dataset.theme === "light";
-  const solid = (r: number, g: number, b: number) => `rgba(${r}, ${g}, ${b}, ${a})`;
+  const solid = (r: number, g: number, b: number, alpha = a) => `rgba(${r}, ${g}, ${b}, ${alpha})`;
   // 描边跟着不透明度一起衰减：a = 0 时底色与描边同时消失，窗口才真的看不见
   const edge = (r: number, g: number, b: number, base = 0.16) =>
     `rgba(${r}, ${g}, ${b}, ${Number((base * a).toFixed(3))})`;
@@ -717,6 +731,12 @@ function bgCss(): { bg: string; border: string } {
     return `linear-gradient(135deg, rgba(${r1}, ${g1}, ${b1}, ${a}) 0%, rgba(${r2}, ${g2}, ${b2}, ${a}) 100%)`;
   };
   switch (style.bg) {
+    case "acrylic":
+      // 毛玻璃：真正的模糊在窗口这一层（Rust 的 apply_acrylic，见 widget.rs），
+      // 页面这边只能上色。底色压到一半，模糊才透得出来；不透明度滑块照常缩放它
+      return light
+        ? { bg: solid(255, 255, 255, a * 0.5), border: edge(0, 0, 0, 0.12) }
+        : { bg: solid(22, 22, 26, a * 0.5), border: edge(255, 255, 255, 0.16) };
     case "white":
       return { bg: solid(255, 255, 255), border: edge(0, 0, 0, 0.1) };
     case "black":
@@ -750,6 +770,7 @@ function applyStyle() {
   root.classList.toggle("hide-name", !style.show_name);
   root.classList.toggle("hide-state", !style.show_state);
   root.classList.toggle("hide-elapsed", !style.show_elapsed);
+  root.classList.toggle("hide-finished", !style.show_finished_at);
   root.classList.toggle("hide-dot", !style.show_dot);
   const { bg, border } = bgCss();
   root.style.setProperty("--card-bg", bg);
@@ -825,11 +846,20 @@ function render() {
             .map((c) => {
               const tip = style.show_name && c.tip ? ` data-tip="${escapeHtml(c.tip)}"` : "";
               const elapsed = `<span class="elapsed static">${c.durationMs != null ? fmtElapsed(c.durationMs) : "—"}</span>`;
+              // 完成行也要挂 agent 图标：「谁完成了」和进行中的行是同一个问题，
+              // 只留一个绿点就得靠猜（名字列关掉时更没处猜）
+              const icon = `<span class="agent-icon">${agentIcon(c.agent)}</span>`;
+              // 完成时刻（HH:MM）默认显示：定时关闭、回迁判断都以它为准，用户也该看得见
+              const finished = style.show_finished_at
+                ? `<span class="finished">${fmtClock(c.finishedAt)}</span>`
+                : "";
               return (
                 `<div class="row-item done${c.state === "failed" ? " failed" : ""}"${tip}>` +
+                icon +
                 `<span class="name">${escapeHtml(c.name)}</span>` +
                 `<span class="state ${c.state}"><i class="dot"></i><span class="label">${escapeHtml(c.label)}</span></span>` +
                 elapsed +
+                finished +
                 `<button type="button" class="row-x" data-done-key="${escapeHtml(c.key)}" title="关闭这条通知" aria-label="关闭这条通知">×</button>` +
                 `</div>`
               );

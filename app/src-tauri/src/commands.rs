@@ -304,6 +304,7 @@ struct WidgetPatch {
     show_name: Option<bool>,
     show_state: Option<bool>,
     show_elapsed: Option<bool>,
+    show_finished_at: Option<bool>,
     show_dot: Option<bool>,
     completed_keep: Option<u32>,
     completed_dismiss_sec: Option<u64>,
@@ -341,6 +342,9 @@ impl ConfigPatch {
             }
             if let Some(v) = value.show_elapsed {
                 current.widget.show_elapsed = v;
+            }
+            if let Some(v) = value.show_finished_at {
+                current.widget.show_finished_at = v;
             }
             if let Some(v) = value.show_dot {
                 current.widget.show_dot = v;
