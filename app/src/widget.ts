@@ -12,10 +12,6 @@
 // setSize）；右键菜单比窗口高，打开时把窗口临时撑到能容纳菜单、
 // 关闭时还原。坐标口径：配置里的 x/y 是卡片左上角（逻辑像素），
 // Rust 建窗与这里的位置上报共用这一口径（见 widget.rs 模块注释）。
-//
-// 自动隐藏（widget.auto_hide）：可见性状态机也在这里，完整规则与口径见
-// 下方「自动隐藏」一节。auto_hide 开着时 Rust 建窗即隐藏（登录不闪卡片），
-// 首批数据到达后才决定要不要弹出。
 
 import { listen } from "@tauri-apps/api/event";
 import { currentMonitor, getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
@@ -83,12 +79,11 @@ interface WidgetInit {
   y: number;
   width: number;
   pinned: boolean;
-  auto_hide: boolean;
   style?: WidgetStyle;
 }
 const init: WidgetInit =
   (window as unknown as { __WIDGET_INIT__?: WidgetInit }).__WIDGET_INIT__ ??
-  { x: 60, y: 60, width: 240, pinned: false, auto_hide: true, style: DEFAULT_STYLE };
+  { x: 60, y: 60, width: 240, pinned: false, style: DEFAULT_STYLE };
 
 /** 当前生效的显示 / 外观设置（设置页改动经 bark://widget-config 热更新到这里） */
 let style: WidgetStyle = { ...DEFAULT_STYLE, ...(init.style ?? {}) };
@@ -118,10 +113,6 @@ const IDLE_H = 38;
 const SEP_H = 9;
 /** 拖动停止多久后再读窗口位置落盘（等 OS 拖拽循环安静下来） */
 const SAVE_DELAY_MS = 220;
-/** 转入安静后多久隐藏（需求给定的固定值，不做配置项） */
-const HIDE_DELAY_MS = 5000;
-/** 淡入 / 淡出时长（CSS 过渡同值，见 widget.html） */
-const FADE_MS = 160;
 /** 右键菜单与窗口边缘之间的留白（撑窗时两边各留这么多，见 openMenu） */
 const MENU_PAD = 4;
 
@@ -159,13 +150,7 @@ interface Row {
   tip: string;
   label: string;
   state: StateColor;
-  /**
-   * 需要关注（自动隐藏状态机的「有事」档）：等待确认 / 等待输入（等待）、
-   * 任务完成、任务失败。思考类（思考中 / 执行工具）与手动中止（已中止）不算——
-   * 中止是用户自己按的停止，不值得把卡片弹回来（与光效同口径）
-   */
-  attention: boolean;
-  /** 会话行（进行中的事件流）：新会话行出现时弹出「一下」；驻留行（完成/中止）不算 */
+  /** 会话行（进行中的事件流）：只有这种行有「已用时」；驻留行（完成/中止）不算 */
   isSession: boolean;
   /**
    * 这一行是**子代理**（派生出来的会话），不做「深度 0 = 根会话」的推断。
@@ -227,9 +212,6 @@ let completed: CompletedRow[] = [];
  * （daemon 收到终态立刻 remove），只能在还能看到快照时先把 started_at 记下来。
  */
 const startedAtByKey = new Map<string, number>();
-
-/** 新完成项是否要「弹一下」：完成不再是「有事」档，只在产生的当下把卡片亮一次 */
-let pulse = false;
 
 const appEl = document.getElementById("app") as HTMLElement;
 
@@ -312,8 +294,7 @@ function rowTip(project: string | null): string {
  */
 const abortedRows = new Map<string, number>();
 /**
- * 手动终止行的保留时长。取 5s：与安静自动隐藏（`HIDE_DELAY_MS`）同量级，够看清、
- * 又不会在卡片上赖着不走。
+ * 手动终止行的保留时长。取 5s：够看清，又不会在卡片上赖着不走。
  */
 const ABORT_HOLD_MS = 5000;
 /**
@@ -454,15 +435,11 @@ function trimCompleted() {
 
 /**
  * 记一条完成项：同 key 的先摘掉再插到最前面（同一会话反复完成只留最新一条）。
- *
- * pulse 让卡片在「产生完成项」的当下亮一次；完成行本身**不算 attention**，
- * 常驻的完成行不会把卡片一直钉在屏幕上（旧的 terminal 行 attention=true 就会）。
  */
 function pushCompleted(item: CompletedRow) {
   completed = [item, ...completed.filter((c) => c.key !== item.key)];
   trimCompleted();
   persistCompleted();
-  pulse = true;
 }
 
 let completedSaveTimer = 0;
@@ -606,7 +583,7 @@ function currentRows(): Row[] {
       s.phase === "waiting_permission" || s.phase === "waiting_input" ? "waiting" : "thinking";
     const sub = isSubagentSession(s);
     // 手动终止：把**已有的这一行**就地改成「手动终止」（见 abortedRows）。它是终态，
-    // 所以不再算「等待中」的等待色；子代理行照旧不置 attention
+    // 所以不再走「等待中」的等待色
     const aborted = abortedRows.has(sessionRowKey(s.agent, s.session_id));
     // 这一行还在快照里：把「上一帧见到的样子」记准（常驻父行会用到）
     if (aborted && !placeholder) {
@@ -637,11 +614,6 @@ function currentRows(): Row[] {
       // 未知 phase 兜底显示原值：undefined 漏进 escapeHtml 会抛 TypeError、悬浮窗冻结在旧帧
       label: placeholder ? "已结束" : aborted ? ABORT_LABEL : (PHASE_LABELS[s.phase] ?? String(s.phase)),
       state: aborted ? "failed" : state,
-      // 等待（等待确认 / 等待输入）要人管 = 有事；思考类（思考中 / 执行工具）不用。
-      // 子代理行恒不置位：它做的事是父回合的一部分，弹卡片这件事留给父会话
-      // （父会话在等子代理期间零事件，但心跳经 touch_ancestors 续着，不会被判死）。
-      // 占位父行同理：它只是给子代理一个落脚点，不该把卡片弹回来
-      attention: !placeholder && !aborted && state === "waiting" && !sub,
       isSession: !placeholder,
       subagent: sub,
       depth,
@@ -673,8 +645,6 @@ function currentRows(): Row[] {
         tip: memo?.tip ?? last?.tip ?? "",
         label: aborted ? ABORT_LABEL : "已结束",
         state: aborted ? "failed" : "completed",
-        // 手动终止是用户自己按的、结束是自然的：都不该把卡片弹回来
-        attention: false,
         isSession: false,
         subagent: false,
         depth: 0,
@@ -880,15 +850,6 @@ function render() {
   expandedH = bodyRows ? PAD_V + bodyRows * ROW_H + (done.length ? SEP_H : 0) : IDLE_H;
 
   void syncWindowSize().catch((e) => console.warn("同步悬浮窗尺寸失败：", e));
-  evaluateVisibility(list);
-  // 新完成项产生的当下把卡片亮一次（完成行本身不置 attention，见 pushCompleted）
-  if (pulse) {
-    pulse = false;
-    if (autoHide && (hidden || fadingOut())) {
-      showCard();
-      scheduleHide();
-    }
-  }
 }
 
 // ---- 窗口尺寸 ----
@@ -896,183 +857,6 @@ function render() {
 async function syncWindowSize() {
   if (menuOpen) return; // 菜单把窗口撑大过，尺寸由 closeMenu 还原，别在这儿缩回去
   await win.setSize(new LogicalSize(cardW, expandedH));
-}
-
-// ---- 自动隐藏（安静即隐、有事即现）----
-//
-// 规则（隐藏时长唯一出处是 HIDE_DELAY_MS，注释不重复具体秒数）：
-// - 有事（任一行 attention）→ 立即淡入弹出，并取消待隐藏计时；
-// - 新会话行（= 新的事件流）出现 → 弹出「一下」：不做特殊驻留、照常随
-//   安静去抖隐藏，只当「任务被接手」的回执，不与有事档的驻留抢戏；
-// - 安静（无行 / 全部行不 attention）→ 去抖 HIDE_DELAY_MS 后淡出隐藏，
-//   期间回到有事则取消；安静期间的行数抖动（思考中 ↔ 执行工具）不重排
-//   计时，别把隐藏无限推迟；
-// - 悬停 / 拖动 / 右键菜单打开期间挂起隐藏（正在读卡、拖动、点菜单时窗口不能跑），
-//   解除后重新起算；
-// - 关闭自动隐藏 → 取消一切计时并立即恢复常驻（含当时正隐藏 / 淡出的情况）。
-//
-// 隐藏 = win.hide()（不占任务栏、彻底不见），弹出 = win.show()；窗口是
-// focusable(false)，show 不会抢用户编辑器的焦点。淡出先走 CSS 过渡再 hide()
-// （直接藏会「啪」地消失），弹出时先挂透明、show 后隔帧去掉淡入类，让过渡真跑一帧。
-//
-// 可见性跟踪在 hidden（我们造成的隐藏；auto_hide 开着时 Rust 建窗即隐藏，所以
-// 初值跟随 init）。hide/show 都是异步且可能在途被反向操作打断，用 visGen 代号
-// 让过期的完成回调作废；失败只记日志、不翻转 hidden（下次评估自动重试）。
-
-/** 拖动结束后多久内仍按「正在拖动」挂起隐藏（mouseup 会被 OS 拖拽循环吞掉，只能看最近移动时刻） */
-const DRAG_ACTIVE_MS = 1200;
-
-let autoHide = init.auto_hide;
-/** 窗口当前是否被状态机隐藏 */
-let hidden = autoHide;
-/** 鼠标是否悬停在卡片上 */
-let hovering = false;
-/** 最近一次窗口移动（拖动）的时刻，配合 dragging 判断拖动是否仍在进行 */
-let lastMoveAt = 0;
-/** hide / show 完成回调的代号：翻转可见性就递增，在途的旧回调作废 */
-let visGen = 0;
-/** 安静去抖定时器 */
-let hideTimer = 0;
-/** 淡出过渡（结束才真正 hide）定时器 */
-let fadeTimer = 0;
-/** 拖动挡下隐藏后的补评定时器（拖完没有新事件就不会再有评估时机） */
-let recheckTimer = 0;
-
-/** 卡片是否处于淡出过程（含 win.hide() 在途）：淡出类挂上后只由 showCard 摘掉 */
-function fadingOut(): boolean {
-  return appEl.classList.contains("fade");
-}
-
-/** 上次评估时的行 key：识别「新会话行」（= 新的事件流）用 */
-let knownRowKeys = new Set<string>();
-
-function evaluateVisibility(rows: Row[] = currentRows()) {
-  // 新会话行出现（新事件流 → 新 key）：弹出「一下」。只认会话行——
-  // 驻留行里完成/失败本就有事档，「已中止」不弹（见 Row::attention）
-  const newStream = rows.some((r) => r.isSession && !knownRowKeys.has(r.key));
-  knownRowKeys = new Set(rows.map((r) => r.key));
-  if (!autoHide) {
-    cancelHide();
-    showCard(); // 刚关掉自动隐藏且正隐藏 → 立即恢复常驻
-    return;
-  }
-  if (rows.some((r) => r.attention)) {
-    cancelHide();
-    showCard();
-    return;
-  }
-  // 新流的「一下」= 照常随安静去抖隐藏；已可见时不抢已在走的计时
-  if (newStream && (hidden || fadingOut())) {
-    showCard();
-    scheduleHide();
-    return;
-  }
-  // 安静：已在计时就不重排（见规则第三条）；交互中或已隐藏/淡出也不排
-  if (hidden || hovering || menuOpen || fadingOut() || hideTimer) return;
-  if (draggingActive()) {
-    // 拖动把隐藏挡住了，但拖完不一定还有评估时机（mouseup 会被 OS 拖拽循环
-    // 吞掉、也不一定再来事件）：到拖动判定窗口结束补评一次
-    scheduleRecheck(DRAG_ACTIVE_MS - (Date.now() - lastMoveAt) + 100);
-    return;
-  }
-  scheduleHide();
-}
-
-/** 排一次「安静后隐藏」（已排过就沿用旧计时，见规则第三条） */
-function scheduleHide() {
-  if (hideTimer) return;
-  hideTimer = window.setTimeout(() => {
-    hideTimer = 0;
-    hideCard();
-  }, HIDE_DELAY_MS);
-}
-
-/** 延后重评一次可见性（拖动判定这类「没有事件收尾」的场景用） */
-function scheduleRecheck(ms: number) {
-  window.clearTimeout(recheckTimer);
-  recheckTimer = window.setTimeout(() => {
-    recheckTimer = 0;
-    evaluateVisibility();
-  }, Math.max(ms, 0));
-}
-
-function cancelHide() {
-  window.clearTimeout(hideTimer);
-  hideTimer = 0;
-}
-
-/** 拖动是否仍在进行：mousedown 到最近一次移动后 DRAG_ACTIVE_MS 内都算 */
-function draggingActive(): boolean {
-  return dragging && Date.now() - lastMoveAt < DRAG_ACTIVE_MS;
-}
-
-function hideCard() {
-  if (hidden || !autoHide || fadingOut()) return;
-  if (hovering || menuOpen) return; // 交互开始了：悬停/菜单的收尾路径都会重新评估
-  if (draggingActive()) {
-    scheduleRecheck(DRAG_ACTIVE_MS - (Date.now() - lastMoveAt) + 100); // 同 evaluateVisibility 的拖动补评
-    return;
-  }
-  hideRowTip(); // 提示框是独立 DOM，卡片淡出时必须一起收，否则会留在桌面上
-  appEl.classList.add("fade");
-  const gen = ++visGen;
-  fadeTimer = window.setTimeout(() => {
-    fadeTimer = 0;
-    win
-      .hide()
-      .then(() => {
-        if (gen !== visGen) return; // 中途被 showCard 拉回：以最新状态为准
-        hidden = true;
-        hovering = false; // 窗口没了就没有悬停；真指着卡片的用户会重新触发 mouseenter
-      })
-      .catch((e) => {
-        if (gen !== visGen) return;
-        appEl.classList.remove("fade"); // 没藏住就恢复显示，别停在半透明
-        console.warn("隐藏悬浮窗失败：", e);
-      });
-  }, FADE_MS + 20);
-}
-
-function showCard() {
-  cancelHide();
-  window.clearTimeout(fadeTimer);
-  fadeTimer = 0;
-  const gen = ++visGen; // 作废在途 hide 的完成回调
-  const wasFading = fadingOut();
-  if (!hidden && !wasFading) return; // 已完全显示：不动，也不发 IPC（每次渲染都会走到这里）
-  if (hidden) {
-    // 隐藏 → 弹出：先挂透明（窗口还不可见），show 后隔帧去掉 → 淡入过渡真跑一帧
-    appEl.classList.add("fade");
-    win
-      .show()
-      .then(() => {
-        if (gen !== visGen) return;
-        hidden = false;
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() => {
-            if (gen === visGen) appEl.classList.remove("fade");
-          }),
-        );
-      })
-      .catch((e) => {
-        appEl.classList.remove("fade");
-        console.warn("显示悬浮窗失败：", e);
-      });
-  } else {
-    // 淡出途中被打断（win.hide() 可能已在路上）：摘掉淡出类拉回，
-    // 再补一次 show() 兜底——若 hide 在途，后到的 show 会把它盖回去
-    hidden = false;
-    appEl.classList.remove("fade");
-    win
-      .show()
-      .catch((e) => {
-        // show 失败：hidden 必须复位为 true——状态机认为窗口可见的话，
-        // 后续 showCard 会「已完全显示」早退，卡片就永久不可见了；
-        // 复位后下一次评估照常重试
-        if (gen === visGen) hidden = true;
-        console.warn("显示悬浮窗失败：", e);
-      });
-  }
 }
 
 // ---- 拖动与位置记忆 ----
@@ -1106,7 +890,6 @@ function schedulePositionSave() {
 // 菜单挪窗（menuMoving）期间的移动不算拖动，天然被 dragging 挡住。
 void win.onMoved(() => {
   if (!dragging) return;
-  lastMoveAt = Date.now(); // 自动隐藏据此判断拖动是否仍在进行（mouseup 会被拖拽循环吞掉）
   schedulePositionSave();
 }).catch((e) => console.warn("订阅悬浮窗移动事件失败：", e));
 
@@ -1130,15 +913,14 @@ appEl.addEventListener("mousedown", (e) => {
   dragging = true;
   // startDragging 的 promise 要到 OS 拖拽循环结束才落定，天然就是「拖完了」信号
   // （mouseup 会被拖拽循环吞掉，不能当收尾）：finally 里统一复位 dragging、
-  // 补一次落盘（onMoved 已在拖动中持续排，这里兜住「停稳后没有新事件」的场景）、
-  // 重评可见性（拖动挡下的隐藏从现在起重新计时）。document mouseup 保留当兜底。
+  // 补一次落盘（onMoved 已在拖动中持续排，这里兜住「停稳后没有新事件」的场景）。
+  // document mouseup 保留当兜底。
   win
     .startDragging()
     .catch((e) => console.warn("启动拖动失败：", e))
     .finally(() => {
       dragging = false;
       schedulePositionSave();
-      evaluateVisibility();
     });
 });
 document.addEventListener("mouseup", () => {
@@ -1147,7 +929,6 @@ document.addEventListener("mouseup", () => {
   // 兜底路径（主路径是 startDragging 的 .finally，见上面 mousedown 处理器）：
   // 等 OS 拖拽循环安静下来再读最终位置（松手瞬间 outerPosition 可能还没落定）
   schedulePositionSave();
-  evaluateVisibility(); // 拖动结束，解除挂起
 });
 
 // 双击悬浮窗的动作并入上面的 mousedown（e.detail >= 2）——见那里的原因说明。
@@ -1237,7 +1018,6 @@ async function openMenuImpl(cx: number, cy: number) {
   // 防重入：菜单开着时再次右键不重新打开——否则 menuSavedY 会被覆写成上移后的 y，
   // closeMenu 还原到错误位置（底边附近的卡片会向上漂移，见 §1.18）
   if (menuOpen) return;
-  cancelHide(); // 菜单打开期间不许隐藏（指针不一定触发过 mouseenter，别只靠悬停挡）
   menuMoving = true; // 从这里到 closeMenu 还原完，窗口的移动都不是用户放置
   renderMenuState();
   menuEl.style.display = "block";
@@ -1325,7 +1105,6 @@ async function closeMenuImpl() {
     /* 窗口可能已被销毁（右键 → 关闭悬浮窗） */
   }
   menuMoving = false;
-  evaluateVisibility(); // 菜单收起，解除挂起
 }
 
 document.addEventListener("contextmenu", (e) => {
@@ -1339,19 +1118,9 @@ document.addEventListener("mousedown", (e) => {
     void closeMenu().catch((err) => console.warn("收起悬浮窗菜单失败：", err));
   }
 });
-// 悬停挂起自动隐藏：鼠标在卡片上（正在读 / 拖 / 点菜单）时不许窗口跑掉。
-// 淡出途中鼠标进来了也算——showCard 会把淡出拉回
-document.addEventListener("mouseenter", () => {
-  hovering = true;
-  cancelHide();
-  if (fadingOut()) showCard();
-});
-// 光标离开窗口也收起：窗口外点击我们收不到，菜单会一直悬在别的应用上面。
-// 同时解除悬停挂起（悬停期间不计时）
+// 光标离开窗口就收起菜单：窗口外点击我们收不到，菜单会一直悬在别的应用上面。
 document.addEventListener("mouseleave", () => {
-  hovering = false;
   if (!dragging) void closeMenu().catch((err) => console.warn("收起悬浮窗菜单失败：", err));
-  evaluateVisibility();
 });
 
 document.getElementById("ctx-pin")!.addEventListener("click", async () => {
@@ -1388,16 +1157,13 @@ void Promise.all([
     render();
   }),
   listen<NormalizedEvent>("bark://event", (e) => onEvent(e.payload)),
-  // 悬浮窗设置页的「自动隐藏」开关热更新（Rust 侧 widget::sync 推送，不重建窗口）：
-  // 关掉时即使正隐藏/淡出也立即恢复常驻
-  // 悬浮窗设置页的改动热更新（Rust 侧 widget::sync 推送，不重建窗口）：自动隐藏、显示项、
-  // 完成分栏条数/自动关闭、背景与不透明度都在里面
-  listen<{ auto_hide: boolean; style?: Partial<WidgetStyle> }>("bark://widget-config", (e) => {
-    if (!e.payload || typeof e.payload.auto_hide !== "boolean") {
+  // 悬浮窗设置页的改动热更新（Rust 侧 widget::sync 推送，不重建窗口）：显示项、
+  // 完成分栏条数/自动关闭/完成时刻、背景与不透明度都在里面
+  listen<{ style?: Partial<WidgetStyle> }>("bark://widget-config", (e) => {
+    if (!e.payload || typeof e.payload !== "object") {
       console.warn("悬浮窗配置推送负载异常，已忽略：", e.payload);
       return;
     }
-    autoHide = e.payload.auto_hide;
     if (e.payload.style) {
       style = { ...style, ...e.payload.style };
       trimCompleted(); // 条数上限被调小 → 旧的完成项当场挤掉

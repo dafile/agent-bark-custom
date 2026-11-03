@@ -61,11 +61,7 @@
         inset: 0;
         display: flex;
         align-items: flex-start;
-        /* 自动隐藏的淡入 / 淡出（时长与 widget.ts 的 FADE_MS 一致，改一处一起改）：
-           .fade = 透明，摘掉类即淡入；淡出完成后 widget.ts 才 win.hide() */
-        transition: opacity 160ms ease;
       }
-      #app.fade { opacity: 0; }
 
       .card {
         flex-shrink: 0;

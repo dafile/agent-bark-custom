@@ -184,11 +184,6 @@ pub struct WidgetConfig {
     pub y: f64,
     /// 固定位置：true 时卡片不响应拖动（悬浮窗右键菜单里切换）
     pub pinned: bool,
-    /// 自动隐藏：安静即隐、有事即现（具体口径与隐藏时长见前端 widget.ts 的
-    /// 「自动隐藏」一节，时长是前端固定值、不做配置项）。
-    /// 默认开：隐藏只是展示态、不影响 `enabled`，不想要到「悬浮窗」页关掉即可。
-    pub auto_hide: bool,
-
     // ---- 显示内容（设置页「显示」一节；全部默认开 = 与旧版表现一致）----
     /// 显示会话行 / 完成行的文字标签（agent 名、工作区名）。关掉后只剩图标
     pub show_name: bool,
@@ -226,7 +221,6 @@ impl Default for WidgetConfig {
             x: -1.0,
             y: -1.0,
             pinned: false,
-            auto_hide: true,
             show_name: true,
             show_state: true,
             show_elapsed: true,
@@ -890,20 +884,19 @@ system = false
     }
 
     #[test]
-    fn widget_missing_auto_hide_defaults_on_and_roundtrips() {
-        // 老配置没有 widget 段 / 没有 auto_hide 键：解析成功且默认开——
-        // 「安静即隐、有事即现」是悬浮窗的默认体验
+    fn widget_missing_fields_default_on_and_legacy_auto_hide_is_ignored() {
+        // 老配置没有 widget 段：解析成功且按默认补齐
         let cfg: BarkConfig = serde_json::from_str(r#"{"agents":[]}"#).unwrap();
         assert!(cfg.widget.enabled);
-        assert!(cfg.widget.auto_hide);
         let cfg: BarkConfig =
             serde_json::from_str(r#"{"widget":{"enabled":false,"x":10,"y":20,"pinned":true}}"#).unwrap();
         assert!(!cfg.widget.enabled);
-        assert!(cfg.widget.auto_hide);
         assert_eq!((cfg.widget.x, cfg.widget.y, cfg.widget.pinned), (10.0, 20.0, true));
-        // 显式 false 能存能读（「悬浮窗」页把「自动隐藏」关掉后的形态）
-        let cfg: BarkConfig = serde_json::from_str(r#"{"widget":{"auto_hide":false}}"#).unwrap();
-        assert!(!cfg.widget.auto_hide);
+        // 「自动隐藏」已移除：旧配置里遗留的 auto_hide 键既不能报错、也不能影响别的读法，
+        // 否则老用户升级后整份配置落回默认（位置、背景、接入渠道全丢）
+        let cfg: BarkConfig =
+            serde_json::from_str(r#"{"widget":{"auto_hide":false,"show_dot":false}}"#).unwrap();
+        assert!(!cfg.widget.show_dot);
     }
 
     #[test]

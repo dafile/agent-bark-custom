@@ -401,8 +401,6 @@ export interface WidgetConfig {
   y: number;
   /** 固定位置：true 时卡片不响应拖动（悬浮窗右键菜单里切换） */
   pinned: boolean;
-  /** 自动隐藏：安静即隐、有事即现（行为口径见 widget.ts 的「自动隐藏」一节） */
-  auto_hide: boolean;
   /** 显示行文字（agent 名 / 工作区名）；关掉后只剩图标 */
   show_name: boolean;
   /** 显示状态文字（思考中 / 执行工具 / 待确认 …）；关掉后只留状态灯 */

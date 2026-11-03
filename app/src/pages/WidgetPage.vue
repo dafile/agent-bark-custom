@@ -6,15 +6,10 @@ import { toast } from "../toast";
 
 // 悬浮窗设置页：开关类全在这一档，**即点即存**——
 // 后端 save_config 里的 widget::sync 会随即创建 / 销毁 / 热更新悬浮窗（不重建窗口，
-// 直接把 auto_hide + style 推给页面），不设「保存」按钮。
+// 直接把显示项 / 完成分栏 / 外观推给页面），不设「保存」按钮。
 
 const config = ref<BarkConfig | null>(null);
 const loadError = ref("");
-
-/** 「自动隐藏」的口径说明：行里放不下，收进感叹号的悬停提示（与 Agents 接入页同一套 .help-mark） */
-const AUTO_HIDE_TIP =
-  "安静时（没有会话、或所有会话都在思考中 / 执行工具）自动隐藏卡片；" +
-  "新会话出现时亮一下（任务被接手的回执）；出现「等待确认 / 等待输入 / 任务完成 / 任务失败」时立即弹出，手动中止不弹出";
 
 /**
  * 显示项的四个开关：全部关掉之后卡片只剩 agent 图标 + 状态灯（「什么都不要文字」就是这一档）。
@@ -164,31 +159,6 @@ onUnmounted(() => {
             type="checkbox"
             :checked="config.widget.enabled"
             @change="toggle('enabled', ($event.target as HTMLInputElement).checked)"
-          />
-          <span class="track"></span>
-        </label>
-      </div>
-      <!-- 自动隐藏只在启用时有意义：总开关关掉时整行置灰、复选框禁用 -->
-      <div class="setting-row" :class="{ 'is-disabled': !config.widget.enabled }">
-        <div class="setting-text">
-          <div class="label-line">
-            <span class="setting-label label-text">自动隐藏</span>
-            <!-- 口径说明收进悬停提示：感叹号样式与 Agents 接入页的「接入说明」同一套 -->
-            <span v-tooltip="AUTO_HIDE_TIP" class="help-mark" role="img" :aria-label="AUTO_HIDE_TIP">
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="8" cy="8" r="6.1" />
-                <path d="M8 4.9v4" />
-                <circle class="dot" cx="8" cy="11.1" r="0.9" />
-              </svg>
-            </span>
-          </div>
-        </div>
-        <label class="switch">
-          <input
-            type="checkbox"
-            :checked="config.widget.auto_hide"
-            :disabled="!config.widget.enabled"
-            @change="toggle('auto_hide', ($event.target as HTMLInputElement).checked)"
           />
           <span class="track"></span>
         </label>
@@ -367,9 +337,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* 自动隐藏行的置灰：跟「启用」总开关联动 */
-.setting-row.is-disabled { opacity: 0.5; }
-
 /* 背景色卡：三列铺满（8 个预设 → 3+3+2），色块本身是「卡片底色的样子」 */
 .bg-grid {
   display: grid;

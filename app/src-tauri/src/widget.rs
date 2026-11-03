@@ -11,10 +11,9 @@
 //! 位置记忆的口径：`config.widget.{x,y}` 存卡片左上角（逻辑像素），
 //! `pinned` 存「固定位置」（固定后前端不响应拖动，右键菜单里切换）。
 //!
-//! 自动隐藏（`widget.auto_hide`）：隐藏/弹出是**前端可见性状态机**的事
-//! （widget.ts 的 `evaluateVisibility`，安静去抖后 hide、有关注行立即 show），
-//! Rust 侧只做两件事：auto_hide 开着时**建窗即隐藏**（登录不闪一下卡片），
-//! 以及配置热更新时把 `bark://widget-config` 推给已存在的窗口（不重建）。
+//! 显示项 / 完成分栏 / 外观（`WidgetStyle`）：Rust 不解释这些值，只做两件事——
+//! 建窗时经 initialization_script 注入，配置热更新时把 `bark://widget-config`
+//! 推给已存在的窗口（不重建，见 `sync`）。
 //!
 //! 背景「毛玻璃」（`bg = "acrylic"`）是唯一需要 Rust 动手的外观项：卡片底是桌面、
 //! 不是页面内容，CSS 的 backdrop-filter 在这里模糊不到任何东西，只能借 DWM 的
@@ -42,7 +41,6 @@ struct WidgetInit {
     y: f64,
     width: f64,
     pinned: bool,
-    auto_hide: bool,
     /// 显示项 + 完成分栏 + 外观（见 WidgetStyle）
     style: WidgetStyle,
 }
@@ -199,7 +197,7 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
             }
             return;
         }
-        // 窗口已在：只推配置变化（自动隐藏 + 显示项 / 完成分栏 / 外观），不重建窗口——
+        // 窗口已在：只推配置变化（显示项 / 完成分栏 / 外观），不重建窗口——
         // 重建会闪一下、还会丢右键菜单等前端瞬时状态
         let cfg = read(&state.config).widget.clone();
         if let Some(w) = app.get_webview_window(WIDGET_LABEL) {
@@ -208,7 +206,7 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
         let _ = app.emit_to(
             WIDGET_LABEL,
             "bark://widget-config",
-            serde_json::json!({ "auto_hide": cfg.auto_hide, "style": style_of(&cfg) }),
+            serde_json::json!({ "style": style_of(&cfg) }),
         );
     }) {
         tracing::warn!("悬浮窗同步失败（主线程不可用？）: {e}");
@@ -278,7 +276,6 @@ fn create(app: &AppHandle, cfg: &WidgetConfig) -> tauri::Result<()> {
         y,
         width: CARD_W,
         pinned: cfg.pinned,
-        auto_hide: cfg.auto_hide,
         style: style_of(cfg),
     })
     .unwrap_or_else(|_| "null".to_string());
@@ -297,9 +294,6 @@ fn create(app: &AppHandle, cfg: &WidgetConfig) -> tauri::Result<()> {
         .visible_on_all_workspaces(true)
         // 不可聚焦：悬停/点击都不把焦点从用户的编辑器里抢走（鼠标事件照常）
         .focusable(false)
-        // 自动隐藏开着就建窗即隐藏：安静时登录不该闪一下卡片，
-        // 有需要关注的事件时由前端状态机（widget.ts）show 出来
-        .visible(!cfg.auto_hide)
         .disable_drag_drop_handler()
         .position(x, y)
         .inner_size(CARD_W, IDLE_H)
@@ -309,7 +303,7 @@ fn create(app: &AppHandle, cfg: &WidgetConfig) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(WIDGET_LABEL) {
         apply_bg_effect(&w, &cfg.bg);
     }
-    tracing::info!("悬浮窗已创建（x={x}, y={y}, pinned={}, auto_hide={}）", cfg.pinned, cfg.auto_hide);
+    tracing::info!("悬浮窗已创建（x={x}, y={y}, pinned={}）", cfg.pinned);
     Ok(())
 }
 

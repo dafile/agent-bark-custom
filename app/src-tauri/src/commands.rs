@@ -300,7 +300,6 @@ pub struct ConfigPatch {
 #[serde(deny_unknown_fields)]
 struct WidgetPatch {
     enabled: Option<bool>,
-    auto_hide: Option<bool>,
     show_name: Option<bool>,
     show_state: Option<bool>,
     show_elapsed: Option<bool>,
@@ -330,9 +329,6 @@ impl ConfigPatch {
         if let Some(value) = self.widget {
             if let Some(enabled) = value.enabled {
                 current.widget.enabled = enabled;
-            }
-            if let Some(auto_hide) = value.auto_hide {
-                current.widget.auto_hide = auto_hide;
             }
             if let Some(v) = value.show_name {
                 current.widget.show_name = v;
