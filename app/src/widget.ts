@@ -687,15 +687,44 @@ async function loadCompleted() {
   }
 }
 
+/**
+ * 量一次卡片实际宽度：名字列关掉时 .card 是 width:max-content（见 widget.html），
+ * 内容有多宽卡片就多宽；名字在时仍是 --card-w，量到的就是 240。窗口宽度取这个值，
+ * 「只看图标」才真的收缩成一条小条，而不是 240 宽里空出一大片。
+ *
+ * 除了 render()，tick()（用时变长）与 syncQuiet()（标上「静默 N 分」）也要调它——
+ * 内容变宽后窗口不跟着变，多出来的那截会被窗口裁掉。
+ */
+function measureCardWidth() {
+  const cardEl = appEl.querySelector(".card");
+  const measured = cardEl ? Math.ceil(cardEl.getBoundingClientRect().width) : CARD_W;
+  cardW = Math.max(COMPACT_MIN_W, Math.min(CARD_W, measured || CARD_W));
+}
+
 /** 每秒一次：刷新「用时」文字节点 + 处理定时自动关闭（不重建 DOM） */
 function tick() {
   if (style.show_elapsed) {
+    let changed = false;
     appEl.querySelectorAll<HTMLElement>(".elapsed[data-start]").forEach((el) => {
       const startAt = Number(el.dataset.start);
       if (!Number.isFinite(startAt) || startAt <= 0) return;
       const text = fmtElapsed(Date.now() - startAt);
-      if (el.textContent !== text) el.textContent = text;
+      if (el.textContent !== text) {
+        el.textContent = text;
+        changed = true;
+      }
     });
+    /*
+      名字列关掉时卡片是 width:max-content（内容多宽卡片多宽），窗口宽度在 render() 里量一次就定了。
+      可用时每秒都在变长：「9秒」→「10秒」→「1分1秒」→「9分4秒」，字比卡片宽出来那一截会被窗口裁掉
+      （实测：只显示用时 + 名字/状态都关掉时，长到 9 分多钟后末尾的「秒」被切掉）。
+      所以文字一变就重量一次，宽度真的变了再同步窗口。
+    */
+    if (changed && document.documentElement.classList.contains("hide-name")) {
+      const before = cardW;
+      measureCardWidth();
+      if (cardW !== before) void syncWindowSize().catch((e) => console.warn("同步悬浮窗尺寸失败：", e));
+    }
   }
   syncQuiet();
   sweepCompleted();
@@ -746,9 +775,7 @@ function syncQuiet(remeasure = true) {
   });
   if (changed && remeasure) {
     // 名字关掉时卡片是 width:max-content，标上「静默 N 分」会比之前宽——重新量一次
-    const cardEl = appEl.querySelector(".card");
-    const measured = cardEl ? Math.ceil(cardEl.getBoundingClientRect().width) : CARD_W;
-    cardW = Math.max(COMPACT_MIN_W, Math.min(CARD_W, measured || CARD_W));
+    measureCardWidth();
     void syncWindowSize().catch((e) => console.warn("同步悬浮窗尺寸失败：", e));
   }
 }
@@ -1126,12 +1153,8 @@ function render() {
   // 静默标记要在量宽之前跑：它会把「思考中」改写成「思考中 · 静默 3 分」，卡片宽度跟着变
   syncQuiet(false);
 
-  // 量一次卡片实际宽度：名字列关掉时 .card 是 width:max-content（见 widget.html），
-  // 内容有多宽卡片就多宽；名字在时仍是 --card-w，量到的就是 240。窗口宽度取这个值，
-  // 「只看图标」才真的收缩成一条小条，而不是 240 宽里空出一大片
-  const cardEl = appEl.querySelector(".card");
-  const measured = cardEl ? Math.ceil(cardEl.getBoundingClientRect().width) : CARD_W;
-  cardW = Math.max(COMPACT_MIN_W, Math.min(CARD_W, measured || CARD_W));
+  // 量一次卡片实际宽度（见 measureCardWidth 的注释）
+  measureCardWidth();
 
   // 全部行都展示（不折叠）：卡片高度 = 行数 × 行高（+ 有完成分栏时的一条分隔线），行多了卡片就长
   const bodyRows = shown.length + done.length + (flash ? 1 : 0);
