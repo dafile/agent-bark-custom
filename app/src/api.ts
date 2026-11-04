@@ -416,6 +416,16 @@ export interface WidgetConfig {
    * 关掉后图标就只是图标；开着时单击图标才触发，按住拖动卡片不受影响
    */
   click_activate: boolean;
+  /**
+   * 需要连点两下才切窗口（默认单击）。
+   * 两种都留着：有人习惯双击，也有人单击容易丢（远控 / 触摸板）
+   */
+  activate_on_double: boolean;
+  /**
+   * 目标应用没开着时，点图标直接把它启动（目前只登记了 Store 版 Codex 的启动方式）。
+   * 默认关：启动应用是副作用，得用户自己点头
+   */
+  launch_when_missing: boolean;
   /** 已完成项最多保留几条（0 = 不保留） */
   completed_keep: number;
   /** 已完成项驻留秒数（0 = 常驻到手动关闭） */

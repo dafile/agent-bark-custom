@@ -200,6 +200,14 @@ pub struct WidgetConfig {
     /// 点击行内 agent 图标 → 把该 agent 的桌面窗口提到前台（快开快关）。
     /// 关掉后图标只是图标；拖动卡片不会误触（见 widget.ts 的位移判定）
     pub click_activate: bool,
+    /// 需要双击图标才切窗口（默认单击）。
+    ///
+    /// 存在的理由：Windows 上按下图标会先被判成「可能要拖窗」，单击与拖动共用一次按下，
+    /// 有人习惯双击（也有人在触摸板/远控里单击容易丢）。两种都留着，用户自己选
+    pub activate_on_double: bool,
+    /// 目标应用根本没开时，点图标直接把它启动（目前只登记了 Store 版 Codex 的启动方式）。
+    /// 默认关：不给用户「点一下自己冒出一个应用」的意外——想要「图标即启动器」再打开
+    pub launch_when_missing: bool,
 
     // ---- 已完成分栏 ----
     /// 已完成项最多保留几条（含重启后恢复的）。0 = 不保留（回退旧行为：完成行瞬间消失）
@@ -237,6 +245,10 @@ impl Default for WidgetConfig {
             show_dot: true,
             // 默认开：点图标切窗口是这个悬浮窗最常用的动作之一
             click_activate: true,
+            // 默认单击：多数人按一下就期待有反应
+            activate_on_double: false,
+            // 默认关：启动应用是副作用，得用户自己点头
+            launch_when_missing: false,
             // 5 条：一屏之内看得全，再多就该去主面板查了（卡片只有 240px 宽）
             completed_keep: 5,
             // 60s：够看清「哪个跑完、用了多久」，又不至于让卡片一直挂着

@@ -55,6 +55,8 @@ interface WidgetStyle {
   show_dot: boolean;
   /** 点 agent 图标把这个 agent 的桌面窗口提到前台（只到窗口级，不跳会话） */
   click_activate: boolean;
+  /** 需要连点两下才切窗口（默认单击）。见 activateIcon 的双击判定 */
+  activate_on_double: boolean;
   completed_keep: number;
   completed_dismiss_sec: number;
   bg: string;
@@ -73,6 +75,7 @@ const DEFAULT_STYLE: WidgetStyle = {
   show_finished_at: true,
   show_dot: true,
   click_activate: true,
+  activate_on_double: false,
   completed_keep: 5,
   completed_dismiss_sec: 60,
   bg: "auto",
@@ -136,6 +139,8 @@ const CLICK_SLOP_PX = 5;
 const ACTIVATE_THROTTLE_MS = 400;
 /** 按下到松手超过这么久就不算点击了（拖完再松手的情况） */
 const CLICK_MAX_MS = 800;
+/** 双击模式：两下之间超过这么久就当两次独立的单击（第一下什么都不做） */
+const DOUBLE_CLICK_MS = 500;
 
 type StateColor = "thinking" | "waiting" | "completed" | "failed";
 
@@ -163,8 +168,18 @@ let flashTimer = 0;
  * 是最自然的拖法，一 return 就拖不动了。
  */
 let iconPress: { el: HTMLElement; x: number; y: number; at: number } | null = null;
+/**
+ * 在图标上按下、但还没开始拖动时的起点（屏幕坐标）。
+ *
+ * 图标上按下**不能立刻** startDragging：那会进 OS 模态移动循环，把这次松手一起吞掉
+ * （WebView2 收不到 mouseup），单击就永远触发不了激活。所以先记起点，
+ * 指针真的移开 [`CLICK_SLOP_PX`] 再开拖（= 用户其实想拖窗口）。
+ */
+let pendingDrag: { x: number; y: number } | null = null;
 /** 上一次切窗口的时刻：同一次按下的 mouseup / click 只算一次 */
 let lastActivateAt = 0;
+/** 双击模式下：第一下点的是哪个图标、什么时候（见 activateIcon） */
+let lastIconClick: { agent: string; at: number } | null = null;
 
 /**
  * 上一帧「是否存在多个工作区」的判定（由 [`currentRows`] 每次渲染更新）。
@@ -1022,16 +1037,22 @@ appEl.addEventListener("mousedown", (e) => {
     return;
   }
   if (e.button !== 0) return;
-  if (e.detail >= 2) {
+  // 按下点是不是 agent 图标：先记下来，松手时（document 的 mouseup）再判「这算不算一次点击」
+  const iconEl = (e.target as Element | null)?.closest?.(".agent-icon[data-agent]") as HTMLElement | null;
+  // 开关开着时，图标上的第二下算「激活」（双击模式要的就是这一下），不算「打开主面板」
+  const onIcon = !!iconEl && style.click_activate;
+  if (e.detail >= 2 && !onIcon) {
     void api.showPanel().catch((err) => console.warn("打开主面板失败：", err)); // 双击：打开主面板（与托盘菜单「显示主窗口」同一条命令路径）
     return;
   }
-  // 按下点是不是 agent 图标：先记下来，松手时（document 的 mouseup）再判「这算不算一次点击」。
-  // 这里**不能** return——卡片只剩图标时，按住图标拖窗是最顺手的拖法，一 return 就拖不动了；
-  // 真拖动时拖拽循环会吞掉 mouseup（见下面的说明），点击自然不会被误判
-  const iconEl = (e.target as Element | null)?.closest?.(".agent-icon[data-agent]") as HTMLElement | null;
   iconPress = iconEl ? { el: iconEl, x: e.screenX, y: e.screenY, at: Date.now() } : null;
   if (pinned) return;
+  if (onIcon) {
+    // 图标上按下先别开拖（否则拖拽循环会吞掉 mouseup，单击永远触发不了激活——
+    // 「点图标没反应、双击才有反应」就是这么来的）。等指针真移开再拖，见下面的 mousemove
+    pendingDrag = { x: e.screenX, y: e.screenY };
+    return;
+  }
   dragging = true;
   // startDragging 的 promise 要到 OS 拖拽循环结束才落定，天然就是「拖完了」信号
   // （mouseup 会被拖拽循环吞掉，不能当收尾）：finally 里统一复位 dragging、
@@ -1045,7 +1066,31 @@ appEl.addEventListener("mousedown", (e) => {
       schedulePositionSave();
     });
 });
+// 图标上按下之后：指针真的离开起点（> CLICK_SLOP_PX）才开始拖动。
+// 用捕获阶段监听 window：卡片内部的元素 stopPropagation 也挡不住捕获阶段。
+window.addEventListener(
+  "mousemove",
+  (e) => {
+    const start = pendingDrag;
+    if (!start) return;
+    if (Math.abs(e.screenX - start.x) + Math.abs(e.screenY - start.y) <= CLICK_SLOP_PX) return;
+    pendingDrag = null;
+    iconPress = null; // 已经在拖了：这次按下不再算点击
+    dragging = true;
+    win
+      .startDragging()
+      .catch((err) => console.warn("启动拖动失败：", err))
+      .finally(() => {
+        dragging = false;
+        schedulePositionSave();
+      });
+  },
+  true,
+);
+
 document.addEventListener("mouseup", (e) => {
+  // 松手了，不管这次算不算点击，延迟拖动都不该再挂着
+  pendingDrag = null;
   // 点图标切窗口：真假点击在这里分辨。真拖动时 WebView2 收不到这次 mouseup（见上），
   // 收得到的都是「按一下就走」——再用位移与时长挡掉手抖、小幅拖拽残留
   const press = iconPress;
@@ -1074,8 +1119,18 @@ async function activateIcon(icon: HTMLElement) {
   if (!style.click_activate) return;
   const agent = icon.dataset.agent;
   if (!agent) return;
-  // 固定位置时没有拖拽循环吞事件，同一次按下可能先后送来 mouseup 与 click
   const now = Date.now();
+  // 双击模式：第一下只记住（并作废上一次的），第二下落回同一个图标才算数。
+  // 中间换了图标或超时，都从那一下重新开始数
+  if (style.activate_on_double) {
+    const first = lastIconClick;
+    if (!first || first.agent !== agent || now - first.at > DOUBLE_CLICK_MS) {
+      lastIconClick = { agent, at: now };
+      return;
+    }
+    lastIconClick = null;
+  }
+  // 固定位置时没有拖拽循环吞事件，同一次按下可能先后送来 mouseup 与 click
   if (now - lastActivateAt < ACTIVATE_THROTTLE_MS) return;
   lastActivateAt = now;
   try {
