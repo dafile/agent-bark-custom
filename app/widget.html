@@ -66,6 +66,8 @@
           默认 1 = 原样；applyStyle 把设置值写进行内变量，这里只是首帧兜底。
         */
         --text-o: 1;
+        /* 次要文字（用时 / 完成时刻）亮度：0.5 = 比名字淡一档，1 = 同色 */
+        --faint-o: 0.5;
         --icon-o: 1;
         --dot-o: 1;
       }
@@ -211,8 +213,11 @@
         margin-left: -2px;
         font-size: calc(var(--fs) - 1.5px);
         font-variant-numeric: tabular-nums;
-        /* 比名字淡两档：主信息是「谁 / 在干什么」，用了多久是备注 */
-        color: color-mix(in srgb, var(--fg) 50%, transparent);
+        /* 比名字淡一档：主信息是「谁 / 在干什么」，用了多久是备注。
+           淡多少由「次要文字亮度」（--faint-o）决定：颜色用满色 --fg，靠 opacity 淡化，
+           设置里把它拉到 100% 就是纯白，不用改这里 */
+        color: var(--fg);
+        opacity: calc(var(--faint-o) * var(--text-o));
       }
       /*
         完成时刻（HH:MM）：等宽数字、比用时更淡一档——同一条完成行里「用了多久」
@@ -222,9 +227,9 @@
         flex-shrink: 0;
         font-size: calc(var(--fs) - 1.5px);
         font-variant-numeric: tabular-nums;
-        color: color-mix(in srgb, var(--fg) 50%, transparent);
-        /* 比用时再淡一档；与「文字不透明度」相乘，两个都单调淡时才更淡 */
-        opacity: calc(0.85 * var(--text-o));
+        color: var(--fg);
+        /* 比用时再淡一档；再与「文字不透明度」相乘，两个都单调淡时才更淡 */
+        opacity: calc(0.85 * var(--faint-o) * var(--text-o));
       }
 
       /*
@@ -232,7 +237,8 @@
         用 opacity 而不是改 color：状态文字是四态语义色（蓝橙绿红），改颜色会把这层语义也改掉。
         图标与状态灯各有自己的变量，不受这一项影响（见上面 .agent-icon / .state .dot）。
       */
-      .name, .state .label, .elapsed, .idle span { opacity: var(--text-o); }
+      /* 用时不在这一条里：它自己带 --faint-o（见上面的 .elapsed），两处都写会互相覆盖 */
+      .name, .state .label, .idle span { opacity: var(--text-o); }
 
       /*
         已完成分栏：与进行中列表之间一条分隔线（高度 = widget.ts 的 SEP_H，改一处一起改），

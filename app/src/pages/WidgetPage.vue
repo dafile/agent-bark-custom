@@ -109,17 +109,19 @@ const FONT_COLOR_TIP =
  * 分项不透明度：背景 / 文字 / 图标 / 状态灯各存一个 0–1 的字段，互不影响。
  * 背景那项乘在预设色的 alpha 上，另外三项各自乘在自己那层元素上（见 widget.html 的 --*-o）。
  */
-type AlphaKey = "bg_opacity" | "text_opacity" | "icon_opacity" | "dot_opacity";
+type AlphaKey = "bg_opacity" | "text_opacity" | "icon_opacity" | "dot_opacity" | "faint_opacity";
 const ALPHA_DEFAULT: Record<AlphaKey, number> = {
   bg_opacity: 0.92,
   text_opacity: 1,
   icon_opacity: 1,
   dot_opacity: 1,
+  faint_opacity: 0.5,
 };
 const ALPHA_ROWS: { key: AlphaKey; label: string; hint: string }[] = [
   { key: "text_opacity", label: "文字不透明度", hint: "名字 / 状态 / 用时 / 完成时刻一起淡" },
   { key: "icon_opacity", label: "图标不透明度", hint: "只影响 agent 图标，不牵连文字" },
   { key: "dot_opacity", label: "状态灯不透明度", hint: "只影响那盏小圆灯" },
+  { key: "faint_opacity", label: "次要文字亮度", hint: "「用时」「完成时刻」这两处小字：100% = 跟名字一样白" },
 ];
 
 function alphaPct(k: AlphaKey): number {

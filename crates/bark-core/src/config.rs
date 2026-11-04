@@ -270,6 +270,8 @@ pub struct WidgetConfig {
     pub icon_opacity: f64,
     /// 状态灯不透明度 0–1
     pub dot_opacity: f64,
+    /// 次要文字（用时 / 完成时刻）亮度 0–1：1.0 = 与名字同色，0.5 = 旧版的「淡一档」
+    pub faint_opacity: f64,
     /// 自定义背景色（#rrggbb），仅 bg = "custom" 时生效
     pub bg_custom: String,
     /// 悬浮窗字号（px，9–14）。名字按它渲染，其它元素等比缩（见 widget.html 的 --fs）
@@ -316,6 +318,9 @@ impl Default for WidgetConfig {
             text_opacity: 1.0,
             icon_opacity: 1.0,
             dot_opacity: 1.0,
+            // 0.5 = 旧版写死的 color-mix 50%（用时 / 完成时刻比名字淡一档）；
+            // 嫌灰就拉到 1.0，两处小字会跟名字一样白
+            faint_opacity: 0.5,
             bg_custom: "#1d1d20".to_string(),
             // 12px = 旧版写死的字号，换成可调只是为了小屏/大屏都能看清
             font_size: 12.0,

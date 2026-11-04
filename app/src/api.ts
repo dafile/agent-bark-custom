@@ -456,6 +456,8 @@ export interface WidgetConfig {
   icon_opacity: number;
   /** 状态灯不透明度 0–1 */
   dot_opacity: number;
+  /** 次要文字（用时 / 完成时刻）亮度 0–1：1 = 与名字同色，0.5 = 淡一档（默认） */
+  faint_opacity: number;
   /** 自定义背景色 #rrggbb（仅 bg = "custom"） */
   bg_custom: string;
   /** 字号（9–14，单位 px）：名字按它渲染，状态 / 用时按比例跟着缩 */

@@ -77,6 +77,8 @@ interface WidgetStyle {
   text_opacity: number;
   icon_opacity: number;
   dot_opacity: number;
+  /** 次要文字（用时 / 完成时刻）亮度 0–1，1 = 与名字同色 */
+  faint_opacity: number;
   bg_custom: string;
   /** 字号（9–14px）：名字按它渲染，其余文字按比例跟着缩 */
   font_size: number;
@@ -105,6 +107,7 @@ const DEFAULT_STYLE: WidgetStyle = {
   text_opacity: 1,
   icon_opacity: 1,
   dot_opacity: 1,
+  faint_opacity: 0.5,
   bg_custom: "#1d1d20",
   font_size: 12,
   font_color: "",
@@ -1008,6 +1011,10 @@ function applyStyle() {
   root.style.setProperty("--text-o", alpha(style.text_opacity));
   root.style.setProperty("--icon-o", alpha(style.icon_opacity));
   root.style.setProperty("--dot-o", alpha(style.dot_opacity));
+  // 次要文字（用时 / 完成时刻）亮度：0.5 = 旧版写死的 50% 淡出，1 = 与名字同色。
+  // 单独兜底 0.5（不能用上面 alpha() 的 1）——旧版 Rust 不带这个字段时外观不该变白
+  const faint = Number(style.faint_opacity);
+  root.style.setProperty("--faint-o", String(Number.isFinite(faint) ? Math.min(1, Math.max(0, faint)) : 0.5));
 }
 
 function render() {
