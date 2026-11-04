@@ -90,7 +90,26 @@ const FONT_COLOR_TIP =
   "作用在名字与用时这类普通文字上；状态灯和「思考中 / 等待确认」的四态色是语义色，不跟着改。" +
   "留空 = 跟随主题（深色用浅字、浅色用深字），换主题时自动变";
 
-const opacityPct = computed(() => Math.round((config.value?.widget.bg_opacity ?? 0.92) * 100));
+/**
+ * 分项不透明度：背景 / 文字 / 图标 / 状态灯各存一个 0–1 的字段，互不影响。
+ * 背景那项乘在预设色的 alpha 上，另外三项各自乘在自己那层元素上（见 widget.html 的 --*-o）。
+ */
+type AlphaKey = "bg_opacity" | "text_opacity" | "icon_opacity" | "dot_opacity";
+const ALPHA_DEFAULT: Record<AlphaKey, number> = {
+  bg_opacity: 0.92,
+  text_opacity: 1,
+  icon_opacity: 1,
+  dot_opacity: 1,
+};
+const ALPHA_ROWS: { key: AlphaKey; label: string; hint: string }[] = [
+  { key: "text_opacity", label: "文字不透明度", hint: "名字 / 状态 / 用时 / 完成时刻一起淡" },
+  { key: "icon_opacity", label: "图标不透明度", hint: "只影响 agent 图标，不牵连文字" },
+  { key: "dot_opacity", label: "状态灯不透明度", hint: "只影响那盏小圆灯" },
+];
+
+function alphaPct(k: AlphaKey): number {
+  return Math.round((config.value?.widget[k] ?? ALPHA_DEFAULT[k]) * 100);
+}
 
 const BG_TIP =
   "窗口本身是透明的：卡片底色的不透明度就是「看得见的透明」。渐变预设同样透出桌面，" +
@@ -202,14 +221,14 @@ async function setBackground(id: string) {
   if (!(await persist("bg"))) w.bg = before;
 }
 
-async function setOpacity(e: Event) {
+async function setAlpha(k: AlphaKey, e: Event) {
   const w = config.value?.widget;
   if (!w) return;
-  const before = w.bg_opacity;
+  const before = w[k];
   const pct = Number((e.target as HTMLInputElement).value);
-  w.bg_opacity = Number.isFinite(pct) ? Math.min(1, Math.max(0, Math.round(pct) / 100)) : before;
-  if (w.bg_opacity === before) return;
-  if (!(await persist("bg_opacity"))) w.bg_opacity = before;
+  w[k] = Number.isFinite(pct) ? Math.min(1, Math.max(0, Math.round(pct) / 100)) : before;
+  if (w[k] === before) return;
+  if (!(await persist(k))) w[k] = before;
 }
 
 async function setCustomColor(e: Event) {
@@ -539,7 +558,7 @@ onUnmounted(() => {
       </div>
       <div class="setting-row mt-12">
         <div class="setting-text">
-          <span class="setting-label">不透明度</span>
+          <span class="setting-label">背景不透明度</span>
           <span class="hint">越低越透，桌面的东西会更明显</span>
         </div>
         <div class="opacity-cell">
@@ -549,10 +568,28 @@ onUnmounted(() => {
             min="0"
             max="100"
             step="5"
-            :value="opacityPct"
-            @change="setOpacity($event)"
+            :value="alphaPct('bg_opacity')"
+            @change="setAlpha('bg_opacity', $event)"
           />
-          <span class="hint opacity-val">{{ opacityPct }}%</span>
+          <span class="hint opacity-val">{{ alphaPct("bg_opacity") }}%</span>
+        </div>
+      </div>
+      <div v-for="a in ALPHA_ROWS" :key="a.key" class="setting-row mt-12">
+        <div class="setting-text">
+          <span class="setting-label">{{ a.label }}</span>
+          <span class="hint">{{ a.hint }}</span>
+        </div>
+        <div class="opacity-cell">
+          <input
+            type="range"
+            class="opacity-range"
+            min="0"
+            max="100"
+            step="5"
+            :value="alphaPct(a.key)"
+            @change="setAlpha(a.key, $event)"
+          />
+          <span class="hint opacity-val">{{ alphaPct(a.key) }}%</span>
         </div>
       </div>
       <div class="setting-row mt-12">

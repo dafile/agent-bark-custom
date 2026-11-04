@@ -62,6 +62,9 @@ struct WidgetStyle {
     done_band: bool,
     bg: String,
     bg_opacity: f64,
+    text_opacity: f64,
+    icon_opacity: f64,
+    dot_opacity: f64,
     bg_custom: String,
     font_size: f64,
     font_color: String,
@@ -93,6 +96,16 @@ pub fn canon_bg(raw: &str) -> &'static str {
 pub fn clamp_opacity(raw: f64) -> f64 {
     if !raw.is_finite() {
         return 0.92;
+    }
+    raw.clamp(0.0, 1.0)
+}
+
+/// 单项不透明度归一（文字 / 图标 / 状态灯）：非有限值回落 1.0，其余夹到 0–1。
+///
+/// 与 clamp_opacity 只差兜底值：那是背景的 0.92，这三项默认「原样不淡化」。
+pub fn clamp_alpha(raw: f64) -> f64 {
+    if !raw.is_finite() {
+        return 1.0;
     }
     raw.clamp(0.0, 1.0)
 }
@@ -160,6 +173,9 @@ fn style_of(cfg: &WidgetConfig) -> WidgetStyle {
         done_band: cfg.done_band,
         bg: canon_bg(&cfg.bg).to_string(),
         bg_opacity: clamp_opacity(cfg.bg_opacity),
+        text_opacity: clamp_alpha(cfg.text_opacity),
+        icon_opacity: clamp_alpha(cfg.icon_opacity),
+        dot_opacity: clamp_alpha(cfg.dot_opacity),
         bg_custom: canon_hex(&cfg.bg_custom).unwrap_or_else(|| "#1d1d20".to_string()),
         font_size: clamp_font_size(cfg.font_size),
         font_color: canon_font_color(&cfg.font_color),

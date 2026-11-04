@@ -443,6 +443,12 @@ export interface WidgetConfig {
   bg: string;
   /** 背景不透明度 0.2–1.0 */
   bg_opacity: number;
+  /** 文字不透明度 0–1：名字 / 状态文字 / 用时 / 完成时刻一起淡出 */
+  text_opacity: number;
+  /** agent 图标不透明度 0–1 */
+  icon_opacity: number;
+  /** 状态灯不透明度 0–1 */
+  dot_opacity: number;
   /** 自定义背景色 #rrggbb（仅 bg = "custom"） */
   bg_custom: string;
   /** 字号（9–14，单位 px）：名字按它渲染，状态 / 用时按比例跟着缩 */

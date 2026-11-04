@@ -69,6 +69,10 @@ interface WidgetStyle {
   done_band: boolean;
   bg: string;
   bg_opacity: number;
+  /** 文字 / 图标 / 状态灯的分项不透明度（0–1，默认 1 = 原样） */
+  text_opacity: number;
+  icon_opacity: number;
+  dot_opacity: number;
   bg_custom: string;
   /** 字号（9–14px）：名字按它渲染，其余文字按比例跟着缩 */
   font_size: number;
@@ -92,6 +96,9 @@ const DEFAULT_STYLE: WidgetStyle = {
   done_band: false,
   bg: "auto",
   bg_opacity: 0.92,
+  text_opacity: 1,
+  icon_opacity: 1,
+  dot_opacity: 1,
   bg_custom: "#1d1d20",
   font_size: 12,
   font_color: "",
@@ -926,6 +933,16 @@ function applyStyle() {
   // 线色也按底色深浅取——深色卡片用浅线，浅色卡片用深线
   root.style.setProperty("--line", light ? "rgba(0, 0, 0, 0.10)" : "rgba(255, 255, 255, 0.10)");
   root.style.setProperty("--line-strong", light ? "rgba(0, 0, 0, 0.16)" : "rgba(255, 255, 255, 0.18)");
+  // 分项不透明度：文字 / 图标 / 状态灯各走一个 CSS 变量，只淡自己那一层。
+  // 背景是「底色 alpha」（--card-bg 里的 a），与这三项互不影响；
+  // 兜底 1 = 不淡化，旧版 Rust 不带这些字段时外观完全不变
+  const alpha = (v: unknown): string => {
+    const n = Number(v);
+    return String(Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1);
+  };
+  root.style.setProperty("--text-o", alpha(style.text_opacity));
+  root.style.setProperty("--icon-o", alpha(style.icon_opacity));
+  root.style.setProperty("--dot-o", alpha(style.dot_opacity));
 }
 
 function render() {

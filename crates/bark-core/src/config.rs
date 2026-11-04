@@ -231,6 +231,12 @@ pub struct WidgetConfig {
     pub bg: String,
     /// 背景不透明度 0.2–1.0，乘在预设色的 alpha 上（1.0 = 预设原色）
     pub bg_opacity: f64,
+    /// 文字不透明度 0–1：名字 / 状态文字 / 用时 / 完成时刻一起淡出
+    pub text_opacity: f64,
+    /// agent 图标不透明度 0–1
+    pub icon_opacity: f64,
+    /// 状态灯不透明度 0–1
+    pub dot_opacity: f64,
     /// 自定义背景色（#rrggbb），仅 bg = "custom" 时生效
     pub bg_custom: String,
     /// 悬浮窗字号（px，9–14）。名字按它渲染，其它元素等比缩（见 widget.html 的 --fs）
@@ -269,6 +275,10 @@ impl Default for WidgetConfig {
             done_band: false,
             bg: "auto".to_string(),
             bg_opacity: 0.92,
+            // 这三项默认 1.0 = 与旧版逐像素一致；只有人去拉滑块才变
+            text_opacity: 1.0,
+            icon_opacity: 1.0,
+            dot_opacity: 1.0,
             bg_custom: "#1d1d20".to_string(),
             // 12px = 旧版写死的字号，换成可调只是为了小屏/大屏都能看清
             font_size: 12.0,

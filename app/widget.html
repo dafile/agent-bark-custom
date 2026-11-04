@@ -60,6 +60,14 @@
         */
         --line: rgba(255, 255, 255, 0.10);
         --line-strong: rgba(255, 255, 255, 0.18);
+        /*
+          分项不透明度（设置页「外观」里文字 / 图标 / 状态灯各一个滑块）：
+          只淡自己那一层，**不动**卡片底色（底色是 --card-bg 里自带的 alpha）。
+          默认 1 = 原样；applyStyle 把设置值写进行内变量，这里只是首帧兜底。
+        */
+        --text-o: 1;
+        --icon-o: 1;
+        --dot-o: 1;
       }
       :root[data-theme="light"] {
         color-scheme: light;
@@ -137,7 +145,8 @@
         记号保持中性灰（父回合正常结束不是错误，不该用告警色吓人）。
       */
       .row-item.orphan .tree { font-size: 10px; }
-      .agent-icon { display: inline-flex; flex-shrink: 0; color: var(--icon); }
+      /* 图标不透明度只作用于图标本体，不牵连同一行的文字与状态灯 */
+      .agent-icon { display: inline-flex; flex-shrink: 0; color: var(--icon); opacity: var(--icon-o); }
       .agent-icon svg { width: 15px; height: 15px; display: block; }
       .name {
         /* 主标签可以是项目名（有则用，见 widget.ts 的 rowLabel）：两种标签都可能较长，
@@ -166,6 +175,7 @@
         height: 7px;
         border-radius: 50%;
         flex-shrink: 0;
+        opacity: var(--dot-o);
       }
       /* 四态配色：与主应用 --state-* / glow.rs GlowState::color 同源（Primer） */
       .state.thinking { color: #4493f8; } .state.thinking .dot { background: #4493f8; }
@@ -203,8 +213,16 @@
         font-size: calc(var(--fs) - 1.5px);
         font-variant-numeric: tabular-nums;
         color: color-mix(in srgb, var(--fg) 50%, transparent);
-        opacity: 0.85;
+        /* 比用时再淡一档；与「文字不透明度」相乘，两个都单调淡时才更淡 */
+        opacity: calc(0.85 * var(--text-o));
       }
+
+      /*
+        文字不透明度：名字 / 状态文字 / 用时 / 空闲文案一起淡下去。
+        用 opacity 而不是改 color：状态文字是四态语义色（蓝橙绿红），改颜色会把这层语义也改掉。
+        图标与状态灯各有自己的变量，不受这一项影响（见上面 .agent-icon / .state .dot）。
+      */
+      .name, .state .label, .elapsed, .idle span { opacity: var(--text-o); }
 
       /*
         已完成分栏：与进行中列表之间一条分隔线（高度 = widget.ts 的 SEP_H，改一处一起改），

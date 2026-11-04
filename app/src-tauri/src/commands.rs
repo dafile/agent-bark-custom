@@ -315,6 +315,9 @@ struct WidgetPatch {
     done_band: Option<bool>,
     bg: Option<String>,
     bg_opacity: Option<f64>,
+    text_opacity: Option<f64>,
+    icon_opacity: Option<f64>,
+    dot_opacity: Option<f64>,
     bg_custom: Option<String>,
     font_size: Option<f64>,
     font_color: Option<String>,
@@ -388,6 +391,15 @@ impl ConfigPatch {
             }
             if let Some(v) = value.bg_opacity {
                 current.widget.bg_opacity = crate::widget::clamp_opacity(v);
+            }
+            if let Some(v) = value.text_opacity {
+                current.widget.text_opacity = crate::widget::clamp_alpha(v);
+            }
+            if let Some(v) = value.icon_opacity {
+                current.widget.icon_opacity = crate::widget::clamp_alpha(v);
+            }
+            if let Some(v) = value.dot_opacity {
+                current.widget.dot_opacity = crate::widget::clamp_alpha(v);
             }
             if let Some(v) = value.bg_custom {
                 current.widget.bg_custom = crate::widget::canon_hex(&v).unwrap_or_else(|| current.widget.bg_custom.clone());
