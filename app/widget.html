@@ -52,6 +52,14 @@
           底色改白而主题仍是深色时，图标会变成白底白字（实测：ZCode 的 Z 整片消失）。
         */
         --icon: #e8e8ea;
+        /*
+          分隔线 / 分区标记的线色：**跟卡片底色走**，不跟主题走，理由同 --icon——
+          把背景设成白色、主题还是深色时，rgba(255,255,255,.10) 的白线在卡片上等于不存在
+          （实测：分区标记开着与关掉，逐列采样完全一致，一个像素都没变）。
+          真正的值由 applyStyle 按 bgCss() 的 light 写进行内变量，这里只是首帧兜底。
+        */
+        --line: rgba(255, 255, 255, 0.10);
+        --line-strong: rgba(255, 255, 255, 0.18);
       }
       :root[data-theme="light"] {
         color-scheme: light;
@@ -215,9 +223,8 @@
         content: "";
         flex: 1;
         height: 1px;
-        background: rgba(255, 255, 255, 0.10);
+        background: var(--line);
       }
-      :root[data-theme="light"] .sep::before { background: rgba(0, 0, 0, 0.09); }
       /* 完成行比进行中安静一档：名字不加粗压过上面的会话 */
       .row-item.done .name { font-weight: 500; color: color-mix(in srgb, var(--fg) 85%, transparent); }
 
@@ -272,6 +279,27 @@
       .hide-state.hide-dot .state { display: none; }
       .hide-elapsed .elapsed { display: none; }
       .hide-finished .finished { display: none; }
+      /*
+        已完成区的三条独立开关（与「显示状态灯」show_dot 互不覆盖）：
+
+        - hide-done-dot：完成行不画灯 →「有灯 = 还在跑，没灯 = 已完成」。
+          这条判据只在 show_dot 开着时成立，设置页有提示。
+        - dim-done：整行淡下去，历史区视觉后退；悬停恢复，× 照样好点。
+        - band-done：左侧一条 2px 竖线 + 分隔线加粗，做出分区台阶。
+
+        高度一律不动（只用 border / opacity / 容器内的伪元素高度）：卡片高度由
+        widget.ts 的 ROW_H × 行数 + SEP_H 算并 setSize，这里多一像素就会被裁掉。
+      */
+      .hide-done-dot .row-item.done .state .dot { display: none; }
+      .dim-done .row-item.done { opacity: 0.72; }
+      .dim-done .row-item.done:hover { opacity: 1; }
+      .band-done .row-item.done {
+        /* border-left + padding-left:0：内容起点仍是 2px，图标列和上面齐平 */
+        border-left: 2px solid var(--line-strong);
+        padding-left: 0;
+      }
+      /* 分隔线加粗到 2px：仍在 9px 高的容器里居中，不改布局高度 */
+      .band-done .sep::before { height: 2px; background: var(--line-strong); }
 
       /*
         点 agent 图标切窗口（.click-icon = 设置里的开关关着时 class 不在）：

@@ -53,12 +53,20 @@ interface WidgetStyle {
   show_elapsed: boolean;
   show_finished_at: boolean;
   show_dot: boolean;
+  /** 已用时格式：mmss | prime | seconds | cn | compact（见 fmtElapsed） */
+  elapsed_format: string;
   /** 点 agent 图标把这个 agent 的桌面窗口提到前台（只到窗口级，不跳会话） */
   click_activate: boolean;
   /** 需要连点两下才切窗口（默认单击）。见 activateIcon 的双击判定 */
   activate_on_double: boolean;
   completed_keep: number;
   completed_dismiss_sec: number;
+  /** 已完成行是否画状态灯：关掉后「有灯 = 还在跑、没灯 = 已完成」 */
+  done_dot: boolean;
+  /** 已完成行整行淡化（悬停恢复） */
+  done_dim: boolean;
+  /** 已完成区加分区标记（左侧淡竖线 + 上下多留几像素） */
+  done_band: boolean;
   bg: string;
   bg_opacity: number;
   bg_custom: string;
@@ -74,10 +82,14 @@ const DEFAULT_STYLE: WidgetStyle = {
   show_elapsed: true,
   show_finished_at: true,
   show_dot: true,
+  elapsed_format: "cn",
   click_activate: true,
   activate_on_double: false,
   completed_keep: 5,
   completed_dismiss_sec: 60,
+  done_dot: true,
+  done_dim: true,
+  done_band: false,
   bg: "auto",
   bg_opacity: 0.92,
   bg_custom: "#1d1d20",
@@ -480,14 +492,45 @@ const lastSeenRow = new Map<string, { name: string; tip: string }>();
   render();
 }
 
-/** 用时格式化：一小时以内 m:ss，超过则 h:mm:ss（窄列也放得下） */
-function fmtElapsed(ms: number): string {
+/**
+ * 用时格式化。五种格式（设置页「用时格式」，id 与后端 widget.rs 的 ELAPSED_FORMATS 一致）：
+ *
+ * - mmss    1:01      分钟:秒；超过一小时 1:02:05
+ * - prime   1′01      分′秒记号；超过一小时**不进位**，仍是总分钟 62′05
+ * - seconds 61秒      纯秒数，最精确，长会话也最宽
+ * - cn      1分1秒    中文；0 的分量省略（55秒 / 1分 / 1小时2分5秒）
+ * - compact 1m01s     缩写；超过一小时 1h02m
+ *
+ * 逐秒刷新（tick）与完成行的定格时长走同一个函数，换格式后两边一致。
+ * 未知格式按 mmss 处理：宁可显示成旧样子，也不要让空字符串把整列用时抹掉。
+ */
+function fmtElapsed(ms: number, fmt: string = style.elapsed_format): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const sec = total % 60;
   const two = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? h + ":" + two(m) + ":" + two(sec) : m + ":" + two(sec);
+  switch (fmt) {
+    case "prime":
+      // 总分钟 + ′秒：一小时以上不进位（62′05），宽度比 h:mm:ss 省
+      return Math.floor(total / 60) + "′" + two(sec);
+    case "seconds":
+      return total + "秒";
+    case "cn": {
+      // 省略为 0 的分量：55秒 / 1分 / 1分1秒 / 1小时2分5秒。
+      // 至少留一段，否则跑满整分钟那一刻会变成空字符串
+      if (h > 0) return h + "小时" + (m > 0 ? m + "分" : "") + (sec > 0 ? sec + "秒" : m > 0 ? "" : "0秒");
+      if (m > 0) return m + "分" + (sec > 0 ? sec + "秒" : "");
+      return sec + "秒";
+    }
+    case "compact":
+      if (h > 0) return h + "h" + two(m) + "m";
+      if (m > 0) return m + "m" + two(sec) + "s";
+      return sec + "s";
+    case "mmss":
+    default:
+      return h > 0 ? h + ":" + two(m) + ":" + two(sec) : m + ":" + two(sec);
+  }
 }
 
 /**
@@ -862,6 +905,12 @@ function applyStyle() {
   root.classList.toggle("hide-elapsed", !style.show_elapsed);
   root.classList.toggle("hide-finished", !style.show_finished_at);
   root.classList.toggle("hide-dot", !style.show_dot);
+  // 已完成区的三条（与显示项独立）：灯 / 淡化 / 分区标记。
+  // 注意 done_dot 与 show_dot 是两个开关：全局关灯后「没灯 = 已完成」这条判据就不成立了，
+  // 所以两者互不覆盖——用户自己的组合，设置页有提示
+  root.classList.toggle("hide-done-dot", !style.done_dot);
+  root.classList.toggle("dim-done", style.done_dim);
+  root.classList.toggle("band-done", style.done_band);
   // 点图标切窗口的开关只影响「图标能不能点」的观感（手型 + 悬停提亮），
   // 真正的拦截在 activateIcon 里——开关关掉时点了什么也不会发生
   root.classList.toggle("click-icon", style.click_activate);
@@ -879,6 +928,10 @@ function applyStyle() {
   // currentColor 的图标（zcode / cursor / kimi / grok …）按底色取反，见本函数上方的说明。
   // 写行内变量：widget.html 的 :root 值只是首帧（applyStyle 之前）的兜底
   root.style.setProperty("--icon", light ? "#232327" : "#e8e8ea");
+  // 分隔线 / 分区竖线同理：白卡片上的 rgba(255,255,255,a) 等于没有（实测分区标记零像素变化），
+  // 线色也按底色深浅取——深色卡片用浅线，浅色卡片用深线
+  root.style.setProperty("--line", light ? "rgba(0, 0, 0, 0.10)" : "rgba(255, 255, 255, 0.10)");
+  root.style.setProperty("--line-strong", light ? "rgba(0, 0, 0, 0.16)" : "rgba(255, 255, 255, 0.18)");
 }
 
 function render() {

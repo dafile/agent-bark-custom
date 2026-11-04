@@ -305,10 +305,14 @@ struct WidgetPatch {
     show_elapsed: Option<bool>,
     show_finished_at: Option<bool>,
     show_dot: Option<bool>,
+    elapsed_format: Option<String>,
     click_activate: Option<bool>,
     activate_on_double: Option<bool>,
     completed_keep: Option<u32>,
     completed_dismiss_sec: Option<u64>,
+    done_dot: Option<bool>,
+    done_dim: Option<bool>,
+    done_band: Option<bool>,
     bg: Option<String>,
     bg_opacity: Option<f64>,
     bg_custom: Option<String>,
@@ -349,6 +353,11 @@ impl ConfigPatch {
             if let Some(v) = value.show_dot {
                 current.widget.show_dot = v;
             }
+            if let Some(v) = value.elapsed_format {
+                // 未知 id 落回默认档：格式由前端 widget.ts 的 fmtElapsed 兑现，
+                // 后端只保证配置里不出现前端不认识的字符串
+                current.widget.elapsed_format = crate::widget::canon_elapsed_format(&v).to_string();
+            }
             if let Some(v) = value.click_activate {
                 current.widget.click_activate = v;
             }
@@ -362,6 +371,15 @@ impl ConfigPatch {
             if let Some(v) = value.completed_dismiss_sec {
                 // 上限 1 小时：更久请用 0（常驻到手动关闭）
                 current.widget.completed_dismiss_sec = v.min(3600);
+            }
+            if let Some(v) = value.done_dot {
+                current.widget.done_dot = v;
+            }
+            if let Some(v) = value.done_dim {
+                current.widget.done_dim = v;
+            }
+            if let Some(v) = value.done_band {
+                current.widget.done_band = v;
             }
             if let Some(v) = value.bg {
                 // 未知 id 一律落回 auto：样式由前端 widget.ts 的 BG_PRESETS 兑现，

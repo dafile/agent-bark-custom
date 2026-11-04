@@ -195,6 +195,9 @@ pub struct WidgetConfig {
     pub show_finished_at: bool,
     /// 显示状态灯（四态圆点）。关掉后靠文字 / 时长判断状态
     pub show_dot: bool,
+    /// 已用时格式：mmss（1:01）| prime（1′01）| seconds（432秒）| cn（1分30秒）| compact（1m01s）。
+    /// 非法值由 widget.rs 的 canon_elapsed_format 归一回落默认档
+    pub elapsed_format: String,
 
     // ---- 交互 ----
     /// 点击行内 agent 图标 → 把该 agent 的桌面窗口提到前台（快开快关）。
@@ -212,6 +215,15 @@ pub struct WidgetConfig {
     /// 已完成项驻留时长（秒）：0 = 常驻到用户手动点 × 关闭。
     /// 从「完成时刻」起算，落盘后重启继续计时（不是重新计满）
     pub completed_dismiss_sec: u64,
+    /// 已完成行显示状态灯。关掉后「有灯 = 还在跑、没灯 = 已完成」——
+    /// 一行里最省事的判据，比读颜色可靠（尤其四条以上时）
+    pub done_dot: bool,
+    /// 已完成行淡化（整行降低不透明度）：让历史区视觉后退，扫一眼先看到在跑的。
+    /// 悬停时恢复，× 不会因为淡化而难点
+    pub done_dim: bool,
+    /// 已完成区加分区标记：左侧一条淡竖线 + 与进行中列表之间多留几像素。
+    /// 不用文字分区（卡片可能整片关掉了文字），只做「台阶感」
+    pub done_band: bool,
 
     // ---- 外观 ----
     /// 背景预设 id：auto（跟随主题）| acrylic（毛玻璃）| white | black | gray
@@ -240,6 +252,8 @@ impl Default for WidgetConfig {
             show_elapsed: true,
             show_finished_at: true,
             show_dot: true,
+            // cn（1分30秒）：中文界面里读起来最顺，也最容易跟「几点完成」区分开
+            elapsed_format: "cn".to_string(),
             // 默认开：点图标切窗口是这个悬浮窗最常用的动作之一
             click_activate: true,
             // 默认单击：多数人按一下就期待有反应
@@ -248,6 +262,12 @@ impl Default for WidgetConfig {
             completed_keep: 5,
             // 60s：够看清「哪个跑完、用了多久」，又不至于让卡片一直挂着
             completed_dismiss_sec: 60,
+            // 默认开：与 show_dot 一样是「看得见状态」的基础信息
+            done_dot: true,
+            // 默认开：完成项是历史，不该跟进行中的行抢注意力
+            done_dim: true,
+            // 默认关：先不提噪，需要更强的分区感时再开
+            done_band: false,
             bg: "auto".to_string(),
             bg_opacity: 0.92,
             bg_custom: "#1d1d20".to_string(),

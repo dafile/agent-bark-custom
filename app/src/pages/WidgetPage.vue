@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
-import { api, WIDGET_BACKGROUNDS, type BarkConfig } from "../api";
+import { api, ELAPSED_FORMATS, WIDGET_BACKGROUNDS, type BarkConfig } from "../api";
 import { toast } from "../toast";
 
 // 悬浮窗设置页：开关类全在这一档，**即点即存**——
@@ -32,6 +32,39 @@ const COMPLETED_KEEP_TIP =
 const FINISHED_AT_TIP =
   "已完成的行在 agent 图标右边显示几点完成的（HH:MM），进行中的行不显示。" +
   "它和「显示已用时」是两件独立的事，可以同时开：时刻贴图标、用时贴状态灯";
+
+/**
+ * 已完成区的三条独立开关：不跟「显示内容」里那四项联动，
+ * 因为它们的用途相反——那四项决定「显示多少字」，这三条决定「历史区怎么退后」。
+ */
+const DONE_ROW_TOGGLES: { key: "done_dot" | "done_dim" | "done_band"; label: string; tip: string }[] = [
+  {
+    key: "done_dot",
+    label: "完成行显示状态灯",
+    tip:
+      "关掉后：有灯 = 还在跑，没灯 = 已完成——一行里最省事的判据。" +
+      "注意它和上面的「显示状态灯」是两个开关：上面的关掉后，「没灯 = 已完成」就不成立（全都没灯了）；" +
+      "完成行的灯不论开关都是完成色（绿/红），不会跟着四态跳",
+  },
+  {
+    key: "done_dim",
+    label: "完成行淡化",
+    tip:
+      "整行降到 72% 不透明度，让历史区视觉后退、扫一眼先看到在跑的；鼠标指着哪一行哪一行恢复。" +
+      "行高不变，行数多的时候也不会挤",
+  },
+  {
+    key: "done_band",
+    label: "完成区分区标记",
+    tip:
+      "左侧一条 2px 淡竖线 + 与上面列表之间的分隔线加粗，做出「两个区」的台阶感。" +
+      "不加文字，因为卡片可能整片关掉了文字——默认关，嫌列表平的时候再开",
+  },
+];
+
+const ELAPSED_FORMAT_TIP =
+  "只改「用了多久」怎么写，不改计时：进行中的行逐秒走，已完成的行定格在完成那一刻。" +
+  "换格式不会清零重算；宽度差别也不影响行高（卡片宽度按内容收缩）";
 
 const COMPLETED_DISMISS_TIP =
   "完成通知自动消失的时间；鼠标靠近时行尾的 × 可以立即关掉。0 = 一直留着，只手动关";
@@ -109,6 +142,15 @@ async function changeNum(key: "completed_keep" | "completed_dismiss_sec", e: Eve
   el.value = String(next);
   if (next === before) return;
   if (!(await persist(key))) w[key] = before;
+}
+
+/** 用时格式：单选卡片，立刻存（失败回滚到原来那一档） */
+async function setElapsedFormat(id: string) {
+  const w = config.value?.widget;
+  if (!w || w.elapsed_format === id) return;
+  const before = w.elapsed_format;
+  w.elapsed_format = id;
+  if (!(await persist("elapsed_format"))) w.elapsed_format = before;
 }
 
 /** 字号：夹到 9–14（半像素粒度）再存，输入框回显的就是最终落盘值 */
@@ -257,6 +299,39 @@ onUnmounted(() => {
         </label>
       </div>
       <div class="hint mt-12">四项全关 = 只剩 agent 图标与状态灯（已完成行的完成时刻另有开关）。</div>
+      <!--
+        用时格式：五个单选卡片，样例直接用该格式渲染的数字，选之前就能看出宽度差。
+        与上面四项独立——关掉「显示已用时」后这里选什么都不显示文字，但设置会留着。
+      -->
+      <div class="setting-row mt-12">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">用时格式</span>
+            <span v-tooltip="ELAPSED_FORMAT_TIP" class="help-mark" role="img" :aria-label="ELAPSED_FORMAT_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+          <span class="hint">进行中的行逐秒走，已完成的行定格；换格式不会重新计时</span>
+        </div>
+      </div>
+      <div class="fmt-grid">
+        <button
+          v-for="f in ELAPSED_FORMATS"
+          :key="f.id"
+          type="button"
+          class="fmt-opt"
+          :class="{ 'is-active': config.widget.elapsed_format === f.id }"
+          :title="f.tip"
+          @click="setElapsedFormat(f.id)"
+        >
+          <span class="fmt-sample">{{ f.sample }}</span>
+          <span class="fmt-name">{{ f.name }}</span>
+        </button>
+      </div>
     </div>
 
     <div class="group-title">已完成</div>
@@ -328,6 +403,28 @@ onUnmounted(() => {
             type="checkbox"
             :checked="config.widget.show_finished_at"
             @change="toggle('show_finished_at', ($event.target as HTMLInputElement).checked)"
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+      <div v-for="t in DONE_ROW_TOGGLES" :key="t.key" class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">{{ t.label }}</span>
+            <span v-tooltip="t.tip" class="help-mark" role="img" :aria-label="t.tip">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <label class="switch">
+          <input
+            type="checkbox"
+            :checked="config.widget[t.key]"
+            @change="toggle(t.key, ($event.target as HTMLInputElement).checked)"
           />
           <span class="track"></span>
         </label>
@@ -561,6 +658,36 @@ onUnmounted(() => {
 .opacity-cell { display: flex; align-items: center; gap: 8px; }
 .opacity-range { width: 120px; accent-color: var(--brand); }
 .opacity-val { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+/* 用时格式：五个横排卡片，卡片里直接画该格式的样例数字（宽度差一眼可见） */
+.fmt-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.fmt-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 64px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  cursor: default;
+}
+.fmt-opt:hover { border-color: var(--field-border-hover, var(--border)); }
+.fmt-opt.is-active { border-color: var(--brand); color: var(--text); box-shadow: var(--focus-ring); }
+.fmt-sample {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+}
+.fmt-name { font-size: 10.5px; white-space: nowrap; }
+
 .font-color-cell {
   display: flex;
   align-items: center;

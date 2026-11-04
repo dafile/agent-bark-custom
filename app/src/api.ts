@@ -412,6 +412,11 @@ export interface WidgetConfig {
   /** 显示状态灯（四态圆点） */
   show_dot: boolean;
   /**
+   * 已用时格式 id，见 ELAPSED_FORMATS：
+   * mmss = 1:01 · prime = 1′01 · seconds = 432秒 · cn = 1分30秒（默认）· compact = 1m01s
+   */
+  elapsed_format: string;
+  /**
    * 点 agent 图标把这个 agent 的桌面窗口提到前台（只到窗口级，不跳会话）。
    * 关掉后图标就只是图标；开着时单击图标才触发，按住拖动卡片不受影响
    */
@@ -425,6 +430,15 @@ export interface WidgetConfig {
   completed_keep: number;
   /** 已完成项驻留秒数（0 = 常驻到手动关闭） */
   completed_dismiss_sec: number;
+  /**
+   * 已完成行显示状态灯。关掉后「有灯 = 还在跑、没灯 = 已完成」——
+   * 这是把灯从装饰变成状态标记的最省事判据
+   */
+  done_dot: boolean;
+  /** 已完成行整行淡化（悬停恢复），让历史区视觉后退 */
+  done_dim: boolean;
+  /** 已完成区加分区标记：左侧一条淡竖线 + 与进行中列表之间多留几像素 */
+  done_band: boolean;
   /** 背景预设 id，见 WIDGET_BACKGROUNDS */
   bg: string;
   /** 背景不透明度 0.2–1.0 */
@@ -461,6 +475,15 @@ export interface WidgetCompletedItem {
  * swatch 只是设置页的色卡预览，真正落到卡片上的颜色由 widget.ts 的 bgCss 生成——
  * 两边都用「半透明底」而不是纯色：卡片要和桌面有层次，纯色块在浅色壁纸上尤其突兀。
  */
+/** 已用时的显示格式：id 与后端 widget.rs 的 ELAPSED_FORMATS 一一对应 */
+export const ELAPSED_FORMATS: { id: string; name: string; sample: string; tip: string }[] = [
+  { id: "mmss", name: "分钟:秒", sample: "1:01", tip: "超过一小时自动变 1:02:05；最省宽度的一档" },
+  { id: "prime", name: "分′秒记号", sample: "1′01", tip: "超过一小时不进位，仍是总分钟（62′05）" },
+  { id: "seconds", name: "纯秒数", sample: "61秒", tip: "最精确，但长会话会变宽（3725秒）" },
+  { id: "cn", name: "中文", sample: "1分1秒", tip: "不足一分钟是 55秒，超过一小时带「小时」（1小时2分5秒）" },
+  { id: "compact", name: "缩写", sample: "1m01s", tip: "超过一小时是 1h02m，宽度最稳" },
+];
+
 export const WIDGET_BACKGROUNDS: { id: string; label: string; swatch: string }[] = [
   { id: "auto", label: "跟随主题", swatch: "linear-gradient(135deg, #2a2a30, #f2f2f5)" },
   { id: "acrylic", label: "毛玻璃", swatch: "linear-gradient(135deg, rgba(120,170,255,.55), rgba(255,180,220,.55))" },

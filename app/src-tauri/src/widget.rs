@@ -57,10 +57,14 @@ struct WidgetStyle {
     show_elapsed: bool,
     show_finished_at: bool,
     show_dot: bool,
+    elapsed_format: String,
     click_activate: bool,
     activate_on_double: bool,
     completed_keep: u32,
     completed_dismiss_sec: u64,
+    done_dot: bool,
+    done_dim: bool,
+    done_band: bool,
     bg: String,
     bg_opacity: f64,
     bg_custom: String,
@@ -119,6 +123,25 @@ pub fn clamp_font_size(raw: f64) -> f64 {
     raw.clamp(9.0, 14.0)
 }
 
+/// 合法的用时格式 id（与前端 widget.ts 的 fmtElapsed 一一对应，改一处要一起改）。
+///
+/// mmss = 1:01 · prime = 1′01 · seconds = 61秒 · cn = 1分1秒 · compact = 1m01s
+const ELAPSED_FORMATS: &[&str] = &["mmss", "prime", "seconds", "cn", "compact"];
+
+/// 默认档（与 WidgetConfig::default 的 elapsed_format 保持一致）：
+/// 中文界面里读起来最顺，也不容易跟「几点完成」的 HH:MM 混淆
+const ELAPSED_FORMAT_DEFAULT: &str = "cn";
+
+/// 用时格式归一：未知值回落默认档，免得手改 config.json 写出一个前端不认识的 id
+pub fn canon_elapsed_format(raw: &str) -> &'static str {
+    let v = raw.trim().to_ascii_lowercase();
+    ELAPSED_FORMATS
+        .iter()
+        .copied()
+        .find(|id| *id == v)
+        .unwrap_or(ELAPSED_FORMAT_DEFAULT)
+}
+
 /// 字体颜色归一：只收 #rrggbb（设置页的颜色选择器只会给这个），
 /// 其它一律回落空串 = 跟随主题。不把脏值写进配置，也不让它漏到 CSS 变量里。
 pub fn canon_font_color(raw: &str) -> String {
@@ -133,10 +156,14 @@ fn style_of(cfg: &WidgetConfig) -> WidgetStyle {
         show_elapsed: cfg.show_elapsed,
         show_finished_at: cfg.show_finished_at,
         show_dot: cfg.show_dot,
+        elapsed_format: canon_elapsed_format(&cfg.elapsed_format).to_string(),
         click_activate: cfg.click_activate,
         activate_on_double: cfg.activate_on_double,
         completed_keep: cfg.completed_keep.min(20),
         completed_dismiss_sec: cfg.completed_dismiss_sec.min(3600),
+        done_dot: cfg.done_dot,
+        done_dim: cfg.done_dim,
+        done_band: cfg.done_band,
         bg: canon_bg(&cfg.bg).to_string(),
         bg_opacity: clamp_opacity(cfg.bg_opacity),
         bg_custom: canon_hex(&cfg.bg_custom).unwrap_or_else(|| "#1d1d20".to_string()),
