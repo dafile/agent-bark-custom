@@ -70,6 +70,14 @@
         --faint-o: 0.5;
         --icon-o: 1;
         --dot-o: 1;
+        /*
+          完成行入场光效：一轮几秒、闪几轮都由设置页给（widget.ts 的 applyStyle 覆盖），
+          这里只是首帧兜底。--glow-delay 由 render() 写成**负数**：innerHTML 每次重建后
+          动画从已过去的相位接着走，不会被紧随其后的会话快照重播一遍。
+        */
+        --glow-duration: 2s;
+        --glow-count: 3;
+        --glow-delay: 0s;
       }
       :root[data-theme="light"] {
         color-scheme: light;
@@ -334,6 +342,47 @@
       }
       /* 分隔线加粗到 2px：仍在 9px 高的容器里居中，不改布局高度 */
       .band-done .sep::before { height: 2px; background: var(--line-strong); }
+
+      /*
+        完成行入场光效（设置页「已完成」组）：只对**真实终态首次到达**的那一行亮几轮，
+        重启读回的历史项不亮（标记只在 bark://widget-completed 到达时写）。
+
+        硬约束在上面注释里：卡片不许有画到圆角之外的装饰，所以这里只用整行背景 +
+        inset 内描边/高光，不用外阴影；行高 26px 由 widget.ts 算窗口高度，动画只改
+        background / box-shadow / color，一像素布局都不动。
+
+        完成绿 / 失败红沿用四态语义色；浅色主题换一套更暗的值。
+        .dim-done 会给完成行压到 0.72 不透明度，光效选择器写在它后面且更具体
+        （多一个 .glow-new），盖得住；关掉光效时这行就是普通的完成行。
+      */
+      @keyframes completionGlow {
+        0%, 100% {
+          background: transparent;
+          box-shadow: inset 0 0 0 0 transparent;
+        }
+        50% {
+          background: color-mix(in srgb, var(--glow-color) 18%, transparent);
+          box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--glow-color) 45%, transparent),
+                      inset 0 1px 0 color-mix(in srgb, var(--glow-color) 22%, transparent);
+        }
+      }
+      .row-item.done.glow-new {
+        --glow-color: #3fb950;
+        border-radius: 5px;
+        /* 逐项写而不是 shorthand：三个值都来自 var()，longhand 不会被 shorthand
+           的「第一个 <time> = duration、第二个 = delay」推断坑到（delay 是负数） */
+        animation-name: completionGlow;
+        animation-duration: var(--glow-duration);
+        animation-timing-function: ease-in-out;
+        animation-iteration-count: var(--glow-count);
+        animation-delay: var(--glow-delay);
+        /* 「完成行淡化」开着时也让新到的一条完整亮出来：与上面的 .dim-done 同
+           specificity，靠写在后面取胜；光效结束后 class 掉了就自动回到 0.72 */
+        opacity: 1;
+      }
+      .row-item.done.failed.glow-new { --glow-color: #f85149; }
+      :root[data-theme="light"] .row-item.done.glow-new { --glow-color: #1a7f37; }
+      :root[data-theme="light"] .row-item.done.failed.glow-new { --glow-color: #cf222e; }
 
       /*
         点 agent 图标切窗口（.click-icon = 设置里的开关关着时 class 不在）：

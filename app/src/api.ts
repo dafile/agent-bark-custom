@@ -446,6 +446,12 @@ export interface WidgetConfig {
   done_dim: boolean;
   /** 已完成区加分区标记：左侧一条淡竖线 + 与进行中列表之间多留几像素 */
   done_band: boolean;
+  /** 新到达的完成/失败行闪一下（入场光效）；重启读回不重播 */
+  completion_glow: boolean;
+  /** 光效一轮时长（秒，1–10）：前半轮亮、后半轮暗 */
+  completion_glow_sec: number;
+  /** 光效重复轮数（1–20）：总时长 = 一轮时长 × 轮数 */
+  completion_glow_count: number;
   /** 背景预设 id，见 WIDGET_BACKGROUNDS */
   bg: string;
   /** 背景不透明度 0.2–1.0 */

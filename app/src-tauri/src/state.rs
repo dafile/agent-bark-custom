@@ -528,7 +528,7 @@ pub async fn run_pipeline(mut rx: mpsc::Receiver<NormalizedEvent>, app: AppHandl
         // 0.5 会话实时状态：所有事件（含心跳）都参与推导，变化即推送前端快照。
         //     陈旧补投（时间戳老过判死阈值）不进状态表——它声称的任何状态都已过时。
         let stale = is_stale_replay(&event);
-        let (running_lost, suppressed_echo, phase_changed) = {
+        let (running_lost, suppressed_echo, phase_changed, terminal_real) = {
             let mut sessions = lock(&state.active_sessions);
             let mut finished = lock(&state.recent_finished);
             let delta = apply_session_event_inner(&mut sessions, &mut finished, &event, stale);
@@ -554,8 +554,29 @@ pub async fn run_pipeline(mut rx: mpsc::Receiver<NormalizedEvent>, app: AppHandl
                     let _ = app.emit("bark://sessions", &snapshot);
                 }
             }
-            (delta.running_lost, delta.suppressed_echo, delta.phase_changed)
+            (
+                delta.running_lost,
+                delta.suppressed_echo,
+                delta.phase_changed,
+                delta.terminal_real,
+            )
         };
+        // 悬浮窗「已完成」分栏单独走一条**通知流**，不再让 widget 自己从 bark://event
+        // 里挑：那条是全量历史（publish_event 不受 stale / 空 session_id / 子代理 /
+        // 回声 / 聚合规则影响，见上面的注释），任何探针或重复终态都会变成一条完成行。
+        // 判据与系统通知同口径，外加「会话真在表里跑过」这一条。
+        if terminal_real
+            && !stale
+            && !suppressed_echo
+            && !event.is_subagent
+            && matches!(event.kind, EventKind::RunCompleted | EventKind::RunFailed)
+        {
+            let _ = app.emit_to(
+                crate::widget::WIDGET_LABEL,
+                "bark://widget-completed",
+                &event,
+            );
+        }
         // 0.6 屏幕边缘流光：会话表已更新完，据此推导颜色。
         //     放在锁外——内部可能要建窗口（会派发到主线程）。
         //     终态回声（如上文 Stop 之后紧跟的 SessionEnd）不改状态表，也不该改流光，
@@ -1147,6 +1168,11 @@ struct SessionDelta {
     /// 快照必须**立即**推送（相位跃迁 / 建档 / 摘档）：只有纯 last_activity、
     /// 计数刷新才允许被 should_push_snapshot 节流（§4.4）
     urgent: bool,
+    /// 终态事件且会话表里**确实有一条正在跑的条目被摘掉** = 这一轮真的跑过。
+    /// 悬浮窗的「已完成」分栏只认这个信号：bark://event 是全量历史流，里面混着
+    /// 空会话、子代理、终态回声、陈旧补投和排查用的合成事件，拿它当通知流会凭空
+    /// 冒出「1 秒完成」的假条目（实测用户截图里就有两条）。
+    terminal_real: bool,
 }
 
 /// 状态表快照（剔除僵死条目，按回合开始时间倒序，展示稳定）
@@ -1266,6 +1292,7 @@ fn apply_session_event_inner(
         suppressed_echo: false,
         phase_changed: false,
         urgent: false,
+        terminal_real: false,
     };
     if stale {
         return delta;
@@ -1295,6 +1322,7 @@ fn apply_session_event_inner(
             // 不记录——它们之后的第一条打断仍按真等待处理（行为不变）。
             if sessions.remove(&key).is_some() {
                 delta.changed = true;
+                delta.terminal_real = true;
                 // 只保留宽限窗内的记录，天然有界（时钟回拨后「未来」的记录一并清掉）
                 finished.retain(|_, t| echo_within_grace(*t, ev.timestamp));
                 finished.insert(key.clone(), ev.timestamp);

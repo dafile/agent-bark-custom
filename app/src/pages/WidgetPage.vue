@@ -74,6 +74,19 @@ const DISMISS_ON_ACTIVATE_TIP =
   "通知的作用本来就是「告诉我它完了，我去看看」，看过了就不必再点 ×。" +
   "切窗口失败时不关（不然点了没反应、通知还消失了）。";
 
+const COMPLETION_GLOW_TIP =
+  "真实任务刚完成 / 失败时，新到的那一条完成行亮几轮（整行背景 + 内描边，绿色=完成、红色=失败）。" +
+  "只有会话表里真在跑的会话结束才亮；探针、旧回声、子代理完成、重启读回的历史通知都不亮。" +
+  "一轮时长与重复轮数在下面两项里调；关掉这个开关就完全没有入场光效。";
+
+const COMPLETION_GLOW_SEC_TIP =
+  "一轮亮起再暗下去用几秒（1–10 秒）。太短容易没注意，可以和「重复轮数」配合拉长总时长：" +
+  "总时长 = 一轮秒数 × 轮数，默认 2 秒 × 3 轮 = 6 秒。";
+
+const COMPLETION_GLOW_COUNT_TIP =
+  "入场光效重复几轮（1–20 轮）。轮数越多，眼睛越容易捕捉到刚完成的那一行；" +
+  "总时长 = 一轮秒数 × 轮数。";
+
 const STALE_TIP =
   "agent 进程消失（或心跳停了）之后，超过这个时长没新活动，这条会话就从悬浮窗和面板里消失。" +
   "默认 600 秒（10 分钟）。调小 = 更快清掉僵尸行，代价是长任务的长工具调用可能被误判；" +
@@ -168,7 +181,7 @@ async function toggle(key: keyof Omit<BarkConfig["widget"], "x" | "y" | "pinned"
 
 /** 数字输入：夹紧到 [min,max] 并立刻回显（输入框里不留一个没存下的数） */
 async function changeNum(
-  key: "completed_keep" | "completed_dismiss_sec" | "quiet_after_sec",
+  key: "completed_keep" | "completed_dismiss_sec" | "quiet_after_sec" | "completion_glow_sec" | "completion_glow_count",
   e: Event,
   min: number,
   max: number,
@@ -498,6 +511,81 @@ onUnmounted(() => {
           />
           <span class="track"></span>
         </label>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">完成入场光效</span>
+            <span v-tooltip="COMPLETION_GLOW_TIP" class="help-mark" role="img" :aria-label="COMPLETION_GLOW_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <label class="switch">
+          <input
+            type="checkbox"
+            :checked="config.widget.completion_glow"
+            @change="toggle('completion_glow', ($event.target as HTMLInputElement).checked)"
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">光效一轮时长</span>
+            <span v-tooltip="COMPLETION_GLOW_SEC_TIP" class="help-mark" role="img" :aria-label="COMPLETION_GLOW_SEC_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <div class="input-group input-tiny">
+          <input
+            type="number"
+            min="1"
+            max="10"
+            :value="config.widget.completion_glow_sec"
+            @change="changeNum('completion_glow_sec', $event, 1, 10)"
+          />
+          <span class="input-unit">秒</span>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">光效重复轮数</span>
+            <span
+              v-tooltip="COMPLETION_GLOW_COUNT_TIP"
+              class="help-mark"
+              role="img"
+              :aria-label="COMPLETION_GLOW_COUNT_TIP"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <div class="input-group input-tiny">
+          <input
+            type="number"
+            min="1"
+            max="20"
+            :value="config.widget.completion_glow_count"
+            @change="changeNum('completion_glow_count', $event, 1, 20)"
+          />
+          <span class="input-unit">轮</span>
+        </div>
       </div>
       <div v-for="t in DONE_ROW_TOGGLES" :key="t.key" class="setting-row">
         <div class="setting-text">

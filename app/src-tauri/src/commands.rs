@@ -317,6 +317,9 @@ struct WidgetPatch {
     done_dot: Option<bool>,
     done_dim: Option<bool>,
     done_band: Option<bool>,
+    completion_glow: Option<bool>,
+    completion_glow_sec: Option<u64>,
+    completion_glow_count: Option<u32>,
     bg: Option<String>,
     bg_opacity: Option<f64>,
     text_opacity: Option<f64>,
@@ -398,6 +401,17 @@ impl ConfigPatch {
             }
             if let Some(v) = value.done_band {
                 current.widget.done_band = v;
+            }
+            if let Some(v) = value.completion_glow {
+                current.widget.completion_glow = v;
+            }
+            if let Some(v) = value.completion_glow_sec {
+                // 1–10 秒一轮：再短看不清，再长一轮就占满整个通知寿命
+                current.widget.completion_glow_sec = v.clamp(1, 10);
+            }
+            if let Some(v) = value.completion_glow_count {
+                // 1–20 轮：上限 200 秒，再多就是常亮而不是「闪一下」了
+                current.widget.completion_glow_count = v.clamp(1, 20);
             }
             if let Some(v) = value.bg {
                 // 未知 id 一律落回 auto：样式由前端 widget.ts 的 BG_PRESETS 兑现，

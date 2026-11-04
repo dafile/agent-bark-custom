@@ -71,6 +71,12 @@ interface WidgetStyle {
   done_dim: boolean;
   /** 已完成区加分区标记（左侧淡竖线 + 上下多留几像素） */
   done_band: boolean;
+  /** 新完成项入场光效：只认后端专流推来的「真实终态首达」，不重播历史 */
+  completion_glow: boolean;
+  /** 一轮光效的秒数（1–10） */
+  completion_glow_sec: number;
+  /** 光效重复轮数（1–20）；总时长 = 秒数 × 轮数 */
+  completion_glow_count: number;
   bg: string;
   bg_opacity: number;
   /** 文字 / 图标 / 状态灯的分项不透明度（0–1，默认 1 = 原样） */
@@ -102,6 +108,9 @@ const DEFAULT_STYLE: WidgetStyle = {
   done_dot: true,
   done_dim: true,
   done_band: false,
+  completion_glow: true,
+  completion_glow_sec: 2,
+  completion_glow_count: 3,
   bg: "auto",
   bg_opacity: 0.92,
   text_opacity: 1,
@@ -290,6 +299,65 @@ interface CompletedRow {
 }
 
 let completed: CompletedRow[] = [];
+/**
+ * 完成行入场光效的**开始时刻**（unix ms）。
+ *
+ * 不存「待渲染一次」的标记：终态到达时后端会连发会话快照与专流，中间任何一次
+ * render 都会重建整段 innerHTML。存开始时刻 + 每帧把已过去的秒数写成负的
+ * animation-delay，DOM 重建后动画就从正确相位接着走，而不是每次快照都从头重播。
+ * 重启读回的历史通知不标（见 loadCompleted），所以不会一启动就闪一片。
+ */
+const glowStart = new Map<string, number>();
+
+/** 与 applyStyle 的 CSS 变量共用一套夹紧口径；旧版 Rust 不带字段时回落默认值 */
+function clampStyleNum(v: unknown, lo: number, hi: number, fallback: number): number {
+  const num = Number(v);
+  return Number.isFinite(num) ? Math.min(hi, Math.max(lo, num)) : fallback;
+}
+
+/** 一轮光效秒数 × 轮数 = 总时长；render 与 markGlow 必须同口径 */
+function glowTotalMs(): number {
+  const sec = clampStyleNum(style.completion_glow_sec, 1, 10, 2);
+  const count = Math.round(clampStyleNum(style.completion_glow_count, 1, 20, 3));
+  return sec * count * 1000;
+}
+
+/** 光效到期后重画一次，把 .glow-new / opacity:1 摘掉（否则淡化完成行会一直停在 100%） */
+let glowEndTimer = 0;
+let glowEndAt = 0;
+
+/**
+ * 按**最早到期**的一条安排重画：短时间连来多条完成通知时，后一条不能把前一条
+ * 的清理定时器推迟（否则开了「完成行淡化」时，先到那行会多亮一会儿）。
+ * render() 清掉过期标记后也会调一次，保证定时器永远对齐当前最早的那条。
+ */
+function scheduleGlowEnd() {
+  const total = glowTotalMs() + 60;
+  const now = Date.now();
+  let earliest = Infinity;
+  for (const t of glowStart.values()) earliest = Math.min(earliest, t + total);
+  if (!Number.isFinite(earliest)) {
+    window.clearTimeout(glowEndTimer);
+    glowEndTimer = 0;
+    glowEndAt = 0;
+    return;
+  }
+  if (glowEndTimer && glowEndAt <= earliest) return;
+  window.clearTimeout(glowEndTimer);
+  glowEndAt = earliest;
+  glowEndTimer = window.setTimeout(() => {
+    glowEndTimer = 0;
+    glowEndAt = 0;
+    render();
+  }, Math.max(0, earliest - now));
+}
+
+/** 标记一条完成行开始入场光效（同 key 再完成一次 = 重新开始一轮） */
+function markGlow(key: string) {
+  if (!style.completion_glow) return;
+  glowStart.set(key, Date.now());
+  scheduleGlowEnd();
+}
 
 /**
  * 设置页「显示样例」插进来的那一条的固定 key。
@@ -444,7 +512,16 @@ const abortedMemo = new Map<string, { name: string; tip: string; depth?: number;
  */
 const lastSeenRow = new Map<string, { name: string; tip: string }>();
 
-/** 完成/失败事件 → 驻留行（思考/等待由会话表表达，终态靠这里短暂展示） */function onEvent(ev: NormalizedEvent) {
+/**
+ * 完成/失败事件 → 底部完成分栏的一条驻留行。
+ *
+ * `allowTerminal` 只有后端专流 `bark://widget-completed` 才传 true：那条流要求
+ * 「会话表真有一条在跑的条目被终态摘掉」（state.rs 的 SessionDelta::terminal_real），
+ * 且排除 stale / 回声 / 子代理 / 空 session_id。全量 `bark://event` 是给事件流页的
+ * 历史流，这里只保留 run_aborted 的就地打标；若也拿它造完成行，就会冒出
+ * 「没跑过、用时几秒」的假完成项（用户实测）。
+ */
+function onEvent(ev: NormalizedEvent, allowTerminal = false) {
   // 推送负载兜底：null / 异常负载直接忽略，别把整个渲染循环冻在旧帧
   if (!ev || typeof ev !== "object") {
     console.warn("事件推送负载异常，已忽略：", ev);
@@ -457,6 +534,10 @@ const lastSeenRow = new Map<string, { name: string; tip: string }>();
   };
   const hit = map[ev.type];
   if (!hit) return;
+  // 全量历史流只用来给「手动终止」就地打标；完成/失败只认专流（allowTerminal）
+  const terminal = ev.type === "run_completed" || ev.type === "run_failed";
+  if (terminal && !allowTerminal) return;
+  if (ev.type === "run_aborted" && allowTerminal) return;
   if (ev.type === "run_aborted") {
     const key = sessionRowKey(ev.agent, ev.session_id);
     // 手动终止：**只把已经显示着的那一行就地标成「手动终止」**（见 abortedRows），
@@ -492,6 +573,7 @@ const lastSeenRow = new Map<string, { name: string; tip: string }>();
   const key = sessionRowKey(ev.agent, ev.session_id);
   const now = Date.now();
   const started = startedAtByKey.get(key);
+  markGlow(key);
   pushCompleted({
     key,
     agent: ev.agent,
@@ -614,6 +696,7 @@ function pushPreview(p: CompletedPreview | null | undefined) {
     finishedAt: Date.now(),
   };
   completed = [item, ...completed.filter((c) => c.key !== SAMPLE_KEY)];
+  markGlow(SAMPLE_KEY);
   render();
 }
 
@@ -681,6 +764,8 @@ async function loadCompleted() {
       }))
       .sort((a, b) => b.finishedAt - a.finishedAt);
     trimCompleted();
+    // 重启读回的是历史通知：只恢复显示，不重新发光
+    glowStart.clear();
     render();
   } catch (e) {
     console.warn("读取已完成列表失败：", e);
@@ -1042,9 +1127,21 @@ function applyStyle() {
   // 单独兜底 0.5（不能用上面 alpha() 的 1）——旧版 Rust 不带这个字段时外观不该变白
   const faint = Number(style.faint_opacity);
   root.style.setProperty("--faint-o", String(Number.isFinite(faint) ? Math.min(1, Math.max(0, faint)) : 0.5));
+  // 完成行入场光效：一轮时长 / 重复轮数都走 CSS 变量，widget.html 的 @keyframes 读它们。
+  // 后端已夹过范围，这里再兜住旧版 Rust 不带字段的情况
+  const glowSec = clampStyleNum(style.completion_glow_sec, 1, 10, 2);
+  const glowCount = Math.round(clampStyleNum(style.completion_glow_count, 1, 20, 3));
+  root.style.setProperty("--glow-duration", `${glowSec}s`);
+  root.style.setProperty("--glow-count", String(glowCount));
 }
 
 function render() {
+  // 清掉已经过期的光效标记，并记下总时长（每帧都按真实起点算已过秒数）
+  const glowNow = Date.now();
+  const glowTotal = glowTotalMs();
+  for (const [k, t] of glowStart) if (glowNow - t >= glowTotal) glowStart.delete(k);
+  scheduleGlowEnd();
+  const glowActive = style.completion_glow;
   // 行要整段重建（innerHTML）：提示框记的是旧行的元素，重建后它的位置就没人维护了。
   // 重建即收起——下次 mouseover 会按新行重新排（见 widget-tip.ts 的时序说明）
   hideRowTip();
@@ -1122,6 +1219,12 @@ function render() {
         ? `<div class="sep"></div>` +
           done
             .map((c) => {
+              // 入场光效：只标还在总时长内、且开关开着的那条；重启读回的历史项不标。
+              // 负的 animation-delay = 已经过去的秒数 → innerHTML 重建后动画接着走，不重播。
+              const glowAt = glowStart.get(c.key);
+              const glow = glowActive && typeof glowAt === "number" && glowNow - glowAt < glowTotal;
+              const glowElapsed = glow ? Math.min(glowTotal, Math.max(0, glowNow - glowAt!)) / 1000 : 0;
+              const glowStyle = glow ? ` style="--glow-delay:-${glowElapsed.toFixed(2)}s"` : "";
               const tip = style.show_name && c.tip ? ` data-tip="${escapeHtml(c.tip)}"` : "";
               const elapsed = `<span class="elapsed static">${c.durationMs != null ? fmtElapsed(c.durationMs) : "—"}</span>`;
               // 完成行也要挂 agent 图标：「谁完成了」和进行中的行是同一个问题，
@@ -1134,7 +1237,7 @@ function render() {
                 ? `<span class="finished">${fmtClock(c.finishedAt)}</span>`
                 : "";
               return (
-                `<div class="row-item done${c.state === "failed" ? " failed" : ""}"${tip}>` +
+                `<div class="row-item done${c.state === "failed" ? " failed" : ""}${glow ? " glow-new" : ""}"${glowStyle}${tip}>` +
                 icon +
                 finished +
                 `<span class="name">${escapeHtml(c.name)}</span>` +
@@ -1566,7 +1669,10 @@ void Promise.all([
     dropResumed();
     render();
   }),
+  // 全量历史流：只给「手动终止」就地打标用（完成/失败不认它，见 onEvent）
   listen<NormalizedEvent>("bark://event", (e) => onEvent(e.payload)),
+  // 真实终态专流：会话表里真有一条在跑的条目被摘掉才发（见 state.rs terminal_real）
+  listen<NormalizedEvent>("bark://widget-completed", (e) => onEvent(e.payload, true)),
   // 设置页「显示样例」：插一条不落盘的完成通知（只用于看样式，见 pushPreview）
   listen<CompletedPreview>("bark://completed-preview", (e) => pushPreview(e.payload)),
   // 悬浮窗设置页的改动热更新（Rust 侧 widget::sync 推送，不重建窗口）：显示项、

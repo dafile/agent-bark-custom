@@ -257,6 +257,13 @@ pub struct WidgetConfig {
     /// 已完成区加分区标记：左侧一条淡竖线 + 与进行中列表之间多留几像素。
     /// 不用文字分区（卡片可能整片关掉了文字），只做「台阶感」
     pub done_band: bool,
+    /// 新到达的完成/失败行闪一下（入场光效）。只用行内背景 + 内描边，不碰系统合成层；
+    /// 只有真实终态事件首次到达时触发，重启读回 / 配置热更新都不重播
+    pub completion_glow: bool,
+    /// 光效一轮时长（秒，1–10）：前半轮亮、后半轮暗
+    pub completion_glow_sec: u64,
+    /// 光效重复轮数（1–20）：总时长 = 一轮时长 × 轮数
+    pub completion_glow_count: u32,
 
     // ---- 外观 ----
     /// 背景预设 id：auto（跟随主题）| white | black | gray | aurora | sunset
@@ -312,6 +319,10 @@ impl Default for WidgetConfig {
             done_dim: true,
             // 默认关：先不提噪，需要更强的分区感时再开
             done_band: false,
+            // 默认开：2 秒一轮闪 3 轮 = 6 秒，够抬眼看见又不会一直闹
+            completion_glow: true,
+            completion_glow_sec: 2,
+            completion_glow_count: 3,
             bg: "auto".to_string(),
             bg_opacity: 0.92,
             // 这三项默认 1.0 = 与旧版逐像素一致；只有人去拉滑块才变
