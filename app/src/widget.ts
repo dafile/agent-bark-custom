@@ -59,6 +59,10 @@ interface WidgetStyle {
   click_activate: boolean;
   /** 需要连点两下才切窗口（默认单击）。见 activateIcon 的双击判定 */
   activate_on_double: boolean;
+  /** 点完成行的图标切窗口成功后，顺手把这条通知关掉（省得再点 ×） */
+  dismiss_on_activate: boolean;
+  /** 静默阈值（秒）：超过这么久没新活动 → 灯转灰 + 标「静默 N 分」。0 = 不标记 */
+  quiet_after_sec: number;
   completed_keep: number;
   completed_dismiss_sec: number;
   /** 已完成行是否画状态灯：关掉后「有灯 = 还在跑、没灯 = 已完成」 */
@@ -89,6 +93,8 @@ const DEFAULT_STYLE: WidgetStyle = {
   elapsed_format: "cn",
   click_activate: true,
   activate_on_double: false,
+  dismiss_on_activate: true,
+  quiet_after_sec: 120,
   completed_keep: 5,
   completed_dismiss_sec: 60,
   done_dot: true,
@@ -224,6 +230,11 @@ interface Row {
   state: StateColor;
   /** 会话行（进行中的事件流）：只有这种行有「已用时」；驻留行（完成/中止）不算 */
   isSession: boolean;
+  /**
+   * 这一行最后一次心跳的时刻（unix ms）：静默标记按它算（见 syncQuiet）。
+   * 只有真会话行有；占位父行 / 驻留行没有心跳，不参与
+   */
+  lastActivity?: number;
   /**
    * 这一行是**子代理**（派生出来的会话），不做「深度 0 = 根会话」的推断。
    *
@@ -683,7 +694,60 @@ function tick() {
       if (el.textContent !== text) el.textContent = text;
     });
   }
+  syncQuiet();
   sweepCompleted();
+}
+
+/** 静默了多久的简写：不到一分钟写秒，否则写分（「静默标记」专用，不跟「用时格式」设置走） */
+function fmtIdle(ms: number): string {
+  const m = Math.floor(ms / 60000);
+  return m >= 1 ? `${m}分` : `${Math.max(1, Math.floor(ms / 1000))}秒`;
+}
+
+/**
+ * 静默标记：超过「静默提醒」阈值没新活动，就把状态灯转灰、状态文字后面标「静默 N 分」。
+ *
+ * 为什么不重建 DOM：一秒一次 innerHTML 会让卡片每秒闪一下，还会打断悬停提示。
+ * 这里只改两处——.state 的 quiet class（CSS 负责把灯转灰）与 label 的文本。
+ * 行本身不动：「静默」不等于「结束」，会话可能只是跑了个长工具；真的没了另有判死口径
+ * （session.stale_after_sec，到点会连行一起消失）。
+ *
+ * @param remeasure 文本变了要不要重新量卡片宽度。render() 自己会量，传 false 免得白算一次
+ */
+function syncQuiet(remeasure = true) {
+  const nodes = appEl.querySelectorAll<HTMLElement>(".state[data-idle-since]");
+  if (!nodes.length) return;
+  const raw = Number(style.quiet_after_sec);
+  const sec = Number.isFinite(raw) && raw > 0 ? raw : 0;
+  const now = Date.now();
+  let changed = false;
+  nodes.forEach((st) => {
+    const since = Number(st.dataset.idleSince);
+    if (!Number.isFinite(since) || since <= 0) return;
+    const idle = now - since;
+    const quiet = sec > 0 && idle >= sec * 1000;
+    if (st.classList.contains("quiet") !== quiet) {
+      st.classList.toggle("quiet", quiet);
+      changed = true;
+    }
+    const label = st.querySelector<HTMLElement>(".label");
+    if (!label) return;
+    // data-base 是 render 写进去的原始文案（如「思考中」），静默期间临时在它后面加后缀
+    const base = label.dataset.base ?? "";
+    const text = quiet ? `${base} · 静默 ${fmtIdle(idle)}` : base;
+    if (label.textContent !== text) {
+      label.textContent = text;
+      // 只有真显示出来才算变宽（状态文字被关掉时 label 是 display:none，宽度不受影响）
+      if (!document.documentElement.classList.contains("hide-state")) changed = true;
+    }
+  });
+  if (changed && remeasure) {
+    // 名字关掉时卡片是 width:max-content，标上「静默 N 分」会比之前宽——重新量一次
+    const cardEl = appEl.querySelector(".card");
+    const measured = cardEl ? Math.ceil(cardEl.getBoundingClientRect().width) : CARD_W;
+    cardW = Math.max(COMPACT_MIN_W, Math.min(CARD_W, measured || CARD_W));
+    void syncWindowSize().catch((e) => console.warn("同步悬浮窗尺寸失败：", e));
+  }
 }
 
 /**
@@ -779,6 +843,7 @@ function currentRows(): Row[] {
       label: placeholder ? "已结束" : aborted ? ABORT_LABEL : (PHASE_LABELS[s.phase] ?? String(s.phase)),
       state: aborted ? "failed" : state,
       isSession: !placeholder,
+      lastActivity: s.last_activity,
       subagent: sub,
       depth,
       parentMissing,
@@ -995,6 +1060,11 @@ function render() {
           // 已用时：从本回合 started_at 起算，每秒由 tick() 只改这个文字节点（不重建 DOM）。
           // 拿不到开始时刻（占位行 / widget 刚启动还没见过这个会话）显示「—」，不编数字
           const startAt = r.isSession ? startedAtByKey.get(sessionRowKey(r.agent, r.key)) : undefined;
+          // 只有真会话行有心跳时刻：占位父行 / 驻留行都没有，静默标记对它们没意义
+          const idleAttr =
+            r.isSession && typeof r.lastActivity === "number" && r.lastActivity > 0
+              ? ` data-idle-since="${r.lastActivity}"`
+              : "";
           const elapsed =
             typeof startAt === "number" && startAt > 0
               ? `<span class="elapsed" data-start="${startAt}">${fmtElapsed(Date.now() - startAt)}</span>`
@@ -1004,7 +1074,9 @@ function render() {
             mark +
             icon +
             `<span class="name">${escapeHtml(r.name)}</span>` +
-            `<span class="state ${r.state}"><i class="dot"></i><span class="label">${escapeHtml(r.label)}</span></span>` +
+            // data-idle-since：最后一次心跳（静默标记按它算，见 syncQuiet）；
+            // label 的 data-base 存原始文案——静默时临时改写成「… · 静默 N 分」，恢复时要还原
+            `<span class="state ${r.state}"${idleAttr}><i class="dot"></i><span class="label" data-base="${escapeHtml(r.label)}">${escapeHtml(r.label)}</span></span>` +
             elapsed +
             `</div>`
           );
@@ -1020,7 +1092,8 @@ function render() {
               const elapsed = `<span class="elapsed static">${c.durationMs != null ? fmtElapsed(c.durationMs) : "—"}</span>`;
               // 完成行也要挂 agent 图标：「谁完成了」和进行中的行是同一个问题，
               // 只留一个绿点就得靠猜（名字列关掉时更没处猜）
-              const icon = `<span class="agent-icon" data-agent="${escapeHtml(c.agent)}">${agentIcon(c.agent)}</span>`;
+              // data-done-key：点这个图标切窗口成功后，可以顺手把这条通知关掉（见 activateIcon）
+              const icon = `<span class="agent-icon" data-agent="${escapeHtml(c.agent)}" data-done-key="${escapeHtml(c.key)}">${agentIcon(c.agent)}</span>`;
               // 完成时刻（HH:MM）紧跟图标（用户要求：几点完成靠左贴图标，用了多久靠右贴状态灯）。
               // 它和「显示已用时」互不影响：两个开关各管自己的元素，同时开就同时显示。
               const finished = style.show_finished_at
@@ -1043,6 +1116,9 @@ function render() {
       (flash ? `<div class="row-item flash"><span class="flash-text">⚠ ${escapeHtml(flash)}</span></div>` : "") +
       `</div>`;
   }
+  // 静默标记要在量宽之前跑：它会把「思考中」改写成「思考中 · 静默 3 分」，卡片宽度跟着变
+  syncQuiet(false);
+
   // 量一次卡片实际宽度：名字列关掉时 .card 是 width:max-content（见 widget.html），
   // 内容有多宽卡片就多宽；名字在时仍是 --card-w，量到的就是 240。窗口宽度取这个值，
   // 「只看图标」才真的收缩成一条小条，而不是 240 宽里空出一大片
@@ -1209,7 +1285,18 @@ async function activateIcon(icon: HTMLElement) {
   try {
     await api.activateAgentWindow(agent);
   } catch (e) {
+    // 没切开就不动这条通知：用户还看得见它，才知道是哪个应用没启动
     showFlash(String(e));
+    return;
+  }
+  // 完成行的图标（render 里写了 data-done-key）：切窗口成功 = 这条通知已经「用过」了，
+  // 顺手关掉，省得再去点 ×。进行中的行没有这个属性，行为不变。
+  // 失败走上面的 catch，绝不关——否则「点了没反应，通知还消失了」更迷惑
+  const doneKey = icon.dataset.doneKey;
+  if (doneKey && style.dismiss_on_activate) {
+    completed = completed.filter((c) => c.key !== doneKey);
+    persistCompleted();
+    render();
   }
 }
 

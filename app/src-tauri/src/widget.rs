@@ -55,6 +55,8 @@ struct WidgetStyle {
     elapsed_format: String,
     click_activate: bool,
     activate_on_double: bool,
+    dismiss_on_activate: bool,
+    quiet_after_sec: u64,
     completed_keep: u32,
     completed_dismiss_sec: u64,
     done_dot: bool,
@@ -166,6 +168,9 @@ fn style_of(cfg: &WidgetConfig) -> WidgetStyle {
         elapsed_format: canon_elapsed_format(&cfg.elapsed_format).to_string(),
         click_activate: cfg.click_activate,
         activate_on_double: cfg.activate_on_double,
+        dismiss_on_activate: cfg.dismiss_on_activate,
+        // 上限 1 小时与判死上限同口径：再大的值等于「永远不标记」，不如直接写 0 关闭
+        quiet_after_sec: cfg.quiet_after_sec.min(3600),
         completed_keep: cfg.completed_keep.min(20),
         completed_dismiss_sec: cfg.completed_dismiss_sec.min(3600),
         done_dot: cfg.done_dot,

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct BarkConfig {
     pub server: ServerConfig,
+    /// 会话判死口径（「多久没有新活动就算它已经停了」）
+    pub session: SessionConfig,
     pub notify: NotifyConfig,
     pub rules: RulesConfig,
     pub channels: ChannelsConfig,
@@ -19,6 +21,29 @@ pub struct BarkConfig {
     pub glow: GlowConfig,
     /// 桌面悬浮窗（当前活动会话的小卡片）
     pub widget: WidgetConfig,
+}
+
+/// 会话判死口径。
+///
+/// 有的 agent 被用户中断时**一个事件都不发**（实测 ZCode 手动终止后零事件），只能靠
+/// 「心跳静止多久」推断它已经停了。这个时长越小，屏幕上「明明没在跑却还写着思考中」的
+/// 窗口越短；代价是长时间跑单个工具时可能被误判成意外终止。
+/// 运行时口径见 `state::stale_after_ms`（保存配置后立刻生效，不用重启）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionConfig {
+    /// 判定僵死的时长（秒）：会话心跳静止超过它，就从悬浮窗 / 面板里移除。
+    /// 0 或非法值回落默认 600（10 分钟）；运行时夹到 5 秒 – 1 小时
+    pub stale_after_sec: u64,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            // 10 分钟：防「长工具调用被误判」的保守值，也是旧版写死的口径
+            stale_after_sec: 600,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,6 +233,14 @@ pub struct WidgetConfig {
     /// 存在的理由：Windows 上按下图标会先被判成「可能要拖窗」，单击与拖动共用一次按下，
     /// 有人习惯双击（也有人在触摸板/远控里单击容易丢）。两种都留着，用户自己选
     pub activate_on_double: bool,
+    /// 点完成行的图标切窗口成功后，把这条通知一并关掉（省得再点 ×）。
+    /// 只对完成行有意义：进行中的行不会被关
+    pub dismiss_on_activate: bool,
+
+    // ---- 静默标记 ----
+    /// 超过这么久没有新活动，就把状态灯转灰、状态文字后标「静默 N 分」。
+    /// 行**不消失**（消失是判死，见 `session.stale_after_sec`）。0 = 不标记
+    pub quiet_after_sec: u64,
 
     // ---- 已完成分栏 ----
     /// 已完成项最多保留几条（含重启后恢复的）。0 = 不保留（回退旧行为：完成行瞬间消失）
@@ -263,6 +296,10 @@ impl Default for WidgetConfig {
             click_activate: true,
             // 默认单击：多数人按一下就期待有反应
             activate_on_double: false,
+            // 默认开：点完成行的图标，本来就是为了「去那个应用里接着干」，通知留着只是噪声
+            dismiss_on_activate: true,
+            // 120s：判死是 10 分钟，两分钟没动静就先把灯转灰，既不误杀也不让人干等
+            quiet_after_sec: 120,
             // 5 条：一屏之内看得全，再多就该去主面板查了（卡片只有 240px 宽）
             completed_keep: 5,
             // 60s：够看清「哪个跑完、用了多久」，又不至于让卡片一直挂着

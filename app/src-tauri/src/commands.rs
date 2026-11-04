@@ -289,6 +289,8 @@ pub async fn get_config(state: State<'_, Arc<AppState>>) -> Result<BarkConfig, S
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigPatch {
+    /// 会话判死口径（整段替换，与 channels / rules / notify / glow 同一套做法）
+    session: Option<bark_core::SessionConfig>,
     channels: Option<ChannelsConfig>,
     rules: Option<bark_core::RulesConfig>,
     notify: Option<bark_core::NotifyConfig>,
@@ -308,6 +310,8 @@ struct WidgetPatch {
     elapsed_format: Option<String>,
     click_activate: Option<bool>,
     activate_on_double: Option<bool>,
+    dismiss_on_activate: Option<bool>,
+    quiet_after_sec: Option<u64>,
     completed_keep: Option<u32>,
     completed_dismiss_sec: Option<u64>,
     done_dot: Option<bool>,
@@ -325,6 +329,9 @@ struct WidgetPatch {
 
 impl ConfigPatch {
     fn apply(self, current: &mut BarkConfig) {
+        if let Some(value) = self.session {
+            current.session = value;
+        }
         if let Some(value) = self.channels {
             current.channels = value;
         }
@@ -366,6 +373,13 @@ impl ConfigPatch {
             }
             if let Some(v) = value.activate_on_double {
                 current.widget.activate_on_double = v;
+            }
+            if let Some(v) = value.dismiss_on_activate {
+                current.widget.dismiss_on_activate = v;
+            }
+            if let Some(v) = value.quiet_after_sec {
+                // 上限 1 小时：更久的「静默」跟判死时长一个量级，不如写 0 关掉
+                current.widget.quiet_after_sec = v.min(3600);
             }
             if let Some(v) = value.completed_keep {
                 // 上限 20：卡片高度 = 行数 × 26px，再多就不是「悬浮窗」了
@@ -445,6 +459,8 @@ pub async fn save_config(
         }
 
         let _ = crate::state::sync_watchers(tx, &state);
+        // 判死时长可能变了（session.stale_after_sec）：下一次事件 / 巡检按新口径淘汰
+        crate::state::apply_stale_config(&crate::state::read(&state.config));
         // 流光开关 / 显示器范围 / 宽度等可能变了：重建或回收覆盖窗口
         glow::sync(&app, &state);
         // 悬浮窗开关可能变了：创建 / 销毁窗口

@@ -426,6 +426,13 @@ export interface WidgetConfig {
    * 两种都留着：有人习惯双击，也有人单击容易丢（远控 / 触摸板）
    */
   activate_on_double: boolean;
+  /** 点**完成行**的图标切窗口成功后，把这条通知一并关掉（省得再点 ×） */
+  dismiss_on_activate: boolean;
+  /**
+   * 超过这么久没有新活动就把状态灯转灰、状态文字后标「静默 N 分」。
+   * 行不消失（消失是判死，见 session.stale_after_sec）。0 = 不标记
+   */
+  quiet_after_sec: number;
   /** 已完成项最多保留几条（0 = 不保留） */
   completed_keep: number;
   /** 已完成项驻留秒数（0 = 常驻到手动关闭） */
@@ -538,6 +545,8 @@ export const BURST_EFFECTS: { id: string; label: string }[] = [
 
 export interface BarkConfig {
   server: { port: number; token: string };
+  /** 会话判死口径：心跳静止超过 stale_after_sec 秒就从悬浮窗 / 面板移除 */
+  session: { stale_after_sec: number };
   /** 每个状态（思考/等待/完成/失败）各自的音效；全部默认不响。enabled 为「声音」区总开关 */
   notify: {
     /** 总开关：关闭后所有状态音效都不响（各状态自己的设置保留） */
@@ -623,7 +632,7 @@ export const api = {
   setAgentEnabled: (kind: string, enabled: boolean) =>
     invoke<string | null>("set_agent_enabled", { kind, enabled }),
   getConfig: () => invoke<BarkConfig>("get_config"),
-  saveConfig: (config: Partial<Pick<BarkConfig, "channels" | "rules" | "notify" | "glow">> & {
+  saveConfig: (config: Partial<Pick<BarkConfig, "session" | "channels" | "rules" | "notify" | "glow">> & {
     widget?: Partial<Omit<BarkConfig["widget"], "x" | "y" | "pinned">>;
   }) => invoke<void>("save_config", { config }),
   listEvents: (limit?: number) => invoke<NormalizedEvent[]>("list_events", { limit }),

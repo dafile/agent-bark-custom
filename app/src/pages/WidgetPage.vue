@@ -69,6 +69,21 @@ const ELAPSED_FORMAT_TIP =
 const COMPLETED_DISMISS_TIP =
   "完成通知自动消失的时间；鼠标靠近时行尾的 × 可以立即关掉。0 = 一直留着，只手动关";
 
+const DISMISS_ON_ACTIVATE_TIP =
+  "点已完成那条通知的图标、并把对应应用的窗口切到前台之后，这条通知就自动关掉——" +
+  "通知的作用本来就是「告诉我它完了，我去看看」，看过了就不必再点 ×。" +
+  "切窗口失败时不关（不然点了没反应、通知还消失了）。";
+
+const STALE_TIP =
+  "agent 进程消失（或心跳停了）之后，超过这个时长没新活动，这条会话就从悬浮窗和面板里消失。" +
+  "默认 600 秒（10 分钟）。调小 = 更快清掉僵尸行，代价是长任务的长工具调用可能被误判；" +
+  "调大 = 更宽容。环境变量 BARK_STALE_AFTER_MS（毫秒）仍优先于这里";
+
+const QUIET_TIP =
+  "超过这个时长没有新活动，就把状态灯转灰、状态文字后面标「静默 N 分」，但行不会消失——" +
+  "「静默」只说明没动静，不等于结束（长工具、等待确认都可能是这样）；真的没了由上面的「判死时长」处理。" +
+  "0 = 不标记。建议明显小于判死时长";
+
 const PREVIEW_TIP =
   "往悬浮窗里插一条样例完成通知，只为看清这条通知当前长什么样（图标、完成时刻、用时、状态灯、背景）。" +
   "样例不落盘（重启就没了）、不参与自动关闭、也不占「保留条数」；连点只替换同一条，鼠标靠近行尾点 × 就关掉";
@@ -150,7 +165,12 @@ async function toggle(key: keyof Omit<BarkConfig["widget"], "x" | "y" | "pinned"
 }
 
 /** 数字输入：夹紧到 [min,max] 并立刻回显（输入框里不留一个没存下的数） */
-async function changeNum(key: "completed_keep" | "completed_dismiss_sec", e: Event, min: number, max: number) {
+async function changeNum(
+  key: "completed_keep" | "completed_dismiss_sec" | "quiet_after_sec",
+  e: Event,
+  min: number,
+  max: number,
+) {
   const w = config.value?.widget;
   if (!w) return;
   const el = e.target as HTMLInputElement;
@@ -161,6 +181,30 @@ async function changeNum(key: "completed_keep" | "completed_dismiss_sec", e: Eve
   el.value = String(next);
   if (next === before) return;
   if (!(await persist(key))) w[key] = before;
+}
+
+/**
+ * 判死时长：不在 widget 段里（它管的是会话本身，不是外观），所以单独提交 session 段。
+ * 夹到 5–3600 秒，与后端 state.rs 的 STALE_MIN_MS / STALE_MAX_MS 一致——两端夹的是同一个区间，
+ * 免得界面显示一个后端不肯用的值
+ */
+async function changeStaleSec(e: Event) {
+  const cfg = config.value;
+  if (!cfg) return;
+  const el = e.target as HTMLInputElement;
+  const before = cfg.session.stale_after_sec;
+  const raw = Number(el.value);
+  const next = Number.isFinite(raw) ? Math.min(3600, Math.max(5, Math.round(raw))) : before;
+  cfg.session.stale_after_sec = next;
+  el.value = String(next);
+  if (next === before) return;
+  try {
+    await api.saveConfig({ session: { stale_after_sec: next } });
+  } catch (err) {
+    cfg.session.stale_after_sec = before;
+    el.value = String(before);
+    toast(`保存失败：${err}`, "error");
+  }
 }
 
 /** 用时格式：单选卡片，立刻存（失败回滚到原来那一档） */
@@ -407,6 +451,33 @@ onUnmounted(() => {
       <div class="setting-row">
         <div class="setting-text">
           <div class="label-line">
+            <span class="setting-label label-text">点图标后自动关闭</span>
+            <span
+              v-tooltip="DISMISS_ON_ACTIVATE_TIP"
+              class="help-mark"
+              role="img"
+              :aria-label="DISMISS_ON_ACTIVATE_TIP"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <label class="switch">
+          <input
+            type="checkbox"
+            :checked="config.widget.dismiss_on_activate"
+            @change="toggle('dismiss_on_activate', ($event.target as HTMLInputElement).checked)"
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
             <span class="setting-label label-text">显示完成时刻</span>
             <span v-tooltip="FINISHED_AT_TIP" class="help-mark" role="img" :aria-label="FINISHED_AT_TIP">
               <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -513,6 +584,67 @@ onUnmounted(() => {
         </label>
       </div>
       <div class="hint mt-12">「需要双击」只在「点击图标切换到前台」开着时有用。</div>
+    </div>
+
+    <!--
+      会话过期：管的是「一条会话什么时候算没了 / 什么时候算没动静」，不是外观。
+      判死时长在 session 段，静默提醒在 widget 段（它只是给行加个灰标记，属于显示）。
+    -->
+    <div class="group-title">会话过期</div>
+    <div class="card">
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">判死时长</span>
+            <span v-tooltip="STALE_TIP" class="help-mark" role="img" :aria-label="STALE_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+          <span class="hint">没活动超过这么久，会话行就从窗口里移除</span>
+        </div>
+        <div class="input-group input-tiny">
+          <input
+            type="number"
+            min="5"
+            max="3600"
+            step="30"
+            :value="config.session.stale_after_sec"
+            @change="changeStaleSec($event)"
+          />
+          <span class="input-unit">秒</span>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">静默提醒</span>
+            <span v-tooltip="QUIET_TIP" class="help-mark" role="img" :aria-label="QUIET_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+          <span class="hint">没活动超过这么久：灯转灰 + 标「静默 N 分」，行不消失</span>
+        </div>
+        <div class="input-group input-tiny">
+          <input
+            type="number"
+            min="0"
+            max="3600"
+            step="30"
+            :value="config.widget.quiet_after_sec"
+            @change="changeNum('quiet_after_sec', $event, 0, 3600)"
+          />
+          <span class="input-unit">秒</span>
+        </div>
+      </div>
+      <div class="hint mt-12">0 = 不标记；建议明显小于判死时长（默认 120 秒 / 600 秒）。</div>
     </div>
 
     <div class="group-title">外观</div>

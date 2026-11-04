@@ -107,6 +107,8 @@ pub fn run() {
 
             let state = AppState::new(config, config_path);
             state.set_config_error(config_error);
+            // 判死时长先按配置落到运行时：后面的巡检、prune、悬浮窗快照都读它的原子值
+            state::apply_stale_config(&state::read(&state.config));
 
             // 事件管道（server 需在 Tauri 的 async runtime 中启动）
             // B4：serve 返回 Result，bind 失败记入 AppState，diagnostics 命令暴露给 UI

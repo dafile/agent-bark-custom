@@ -8,6 +8,7 @@ use bark_core::{AdapterMode, AgentKind, BarkConfig, EventKind, NormalizedEvent};
 use chrono::Timelike;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
@@ -74,23 +75,57 @@ pub const STALE_AFTER_MS: i64 = 10 * 60 * 1000;
 pub const STALE_ENV: &str = "BARK_STALE_AFTER_MS";
 /// 覆盖值的下限：低于这个值误杀风险太大（正常工具调用也会有几十秒静默）
 const STALE_MIN_MS: i64 = 5_000;
+/// 覆盖值的上限（1 小时）：再长就等于「永不判死」，僵死会话会一直挂在卡片上
+const STALE_MAX_MS: i64 = 60 * 60 * 1_000;
 
-/// 运行时的判死时长：默认 [`STALE_AFTER_MS`]，可用 `BARK_STALE_AFTER_MS`（毫秒）覆盖。
+/// 运行时判死时长（毫秒）。0 = 还没被配置 / 环境变量初始化过。
+///
+/// 用原子量而不是 OnceLock：设置页要把这个值改掉（`session.stale_after_sec`），
+/// 存一次解析结果就再也改不动了。读侧仍只是热路径上的一次原子 load。
+static STALE_MS: AtomicI64 = AtomicI64::new(0);
+
+/// 运行时的判死时长：配置（`session.stale_after_sec`）> 环境变量 > 默认 [`STALE_AFTER_MS`]。
 ///
 /// 存在的理由：有的 agent 被用户中断时**一个事件都不发**（实测 ZCode 7 个事件全埋探针、
 /// 手动终止后零事件），我们只能靠「心跳静止」推断它已经停了——10 分钟是防「长工具调用
 /// 被误判」的保守值，但对着屏幕等 10 分钟才变红也很难受。需要更快反馈就把这个值调小
 /// （代价是长时间跑单个工具时可能被误判成「意外终止」）。
 ///
-/// 只在进程内解析一次：prune 在事件路径上是热路径，不该每次都读环境。
+/// 只在进程内解析一次环境变量：prune 在事件路径上是热路径，不该每次都读环境。
 pub fn stale_after_ms() -> i64 {
-    static CACHED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| {
-        std::env::var(STALE_ENV)
-            .ok()
-            .and_then(|v| parse_stale_override(&v))
-            .unwrap_or(STALE_AFTER_MS)
-    })
+    let cached = STALE_MS.load(Ordering::Relaxed);
+    if cached > 0 {
+        return cached;
+    }
+    let init = env_stale_ms().unwrap_or(STALE_AFTER_MS);
+    STALE_MS.store(init, Ordering::Relaxed);
+    init
+}
+
+/// 环境变量里的覆盖值（调试用）：设了它就以它为准，配置里的值不生效
+fn env_stale_ms() -> Option<i64> {
+    std::env::var(STALE_ENV)
+        .ok()
+        .and_then(|v| parse_stale_override(&v))
+}
+
+/// 把配置里的判死时长应用到运行时：启动时与每次保存配置后各调一次。
+///
+/// 改了值不会追溯已经淘汰的会话（它们本来就已经不在表里了），下一次事件 / 30 秒巡检按新口径走。
+pub fn apply_stale_config(cfg: &BarkConfig) {
+    let ms = match env_stale_ms() {
+        Some(ms) => ms,
+        None => {
+            let sec = cfg.session.stale_after_sec;
+            let raw = if sec == 0 {
+                STALE_AFTER_MS
+            } else {
+                (sec as i64).saturating_mul(1_000)
+            };
+            raw.clamp(STALE_MIN_MS, STALE_MAX_MS)
+        }
+    };
+    STALE_MS.store(ms, Ordering::Relaxed);
 }
 
 /// 解析覆盖值（纯函数，便于测试）：必须是 ≥5s 的整数毫秒，否则忽略

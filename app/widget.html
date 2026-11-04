@@ -191,6 +191,16 @@
       :root[data-theme="light"] .state.completed .dot { background: #1a7f37; }
       :root[data-theme="light"] .state.failed { color: #cf222e; }
       :root[data-theme="light"] .state.failed .dot { background: #cf222e; }
+      /*
+        静默：超过「静默提醒」阈值没有新活动——灯转灰、状态文字后缀「静默 N 分」（文本在 widget.ts 的 syncQuiet 里改）。
+        行不消失：静默 ≠ 结束（真没了另有判死口径 session.stale_after_sec）。
+        必须写在四态规则之后才能盖住它们（两条选择器一样具体，靠先后决定胜负）；
+        浅色主题那几条带 :root[data-theme]，比这里更具体，所以灰值要单独再写一遍。
+      */
+      .state.quiet { color: #8b8b93; }
+      .state.quiet .dot { background: #8b8b93; }
+      :root[data-theme="light"] .state.quiet { color: #666670; }
+      :root[data-theme="light"] .state.quiet .dot { background: #9a9aa2; }
 
       /*
         已用时 / 定格的完成用时：等宽数字，避免每秒变化时左右抖。
