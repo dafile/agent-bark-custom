@@ -801,10 +801,10 @@ function hexToRgb(hex: string): [number, number, number] {
  * 所有预设都乘上用户的不透明度：窗口本身是 transparent 的，alpha 就是「看得见的透明」，
  * 不需要（也没有）窗口级透明度。渐变预设同样按 alpha 叠，透出的是桌面而不是白底。
  */
-function bgCss(): { bg: string; border: string } {
+function bgCss(): { bg: string; border: string; light: boolean } {
   // 0 = 完全透明（只剩图标与状态灯，窗口看不见）；1 = 实心。上限见 clampOpacity 的 Rust 侧
   const a = Math.min(1, Math.max(0, Number.isFinite(style.bg_opacity) ? style.bg_opacity : 0.92));
-  const light = document.documentElement.dataset.theme === "light";
+  const themeLight = document.documentElement.dataset.theme === "light";
   const solid = (r: number, g: number, b: number, alpha = a) => `rgba(${r}, ${g}, ${b}, ${alpha})`;
   // 描边跟着不透明度一起衰减：a = 0 时底色与描边同时消失，窗口才真的看不见
   const edge = (r: number, g: number, b: number, base = 0.16) =>
@@ -818,37 +818,43 @@ function bgCss(): { bg: string; border: string } {
     case "acrylic":
       // 毛玻璃：真正的模糊在窗口这一层（Rust 的 apply_acrylic，见 widget.rs），
       // 页面这边只能上色。底色压到一半，模糊才透得出来；不透明度滑块照常缩放它
-      return light
-        ? { bg: solid(255, 255, 255, a * 0.5), border: edge(0, 0, 0, 0.12) }
-        : { bg: solid(22, 22, 26, a * 0.5), border: edge(255, 255, 255, 0.16) };
+      return themeLight
+        ? { bg: solid(255, 255, 255, a * 0.5), border: edge(0, 0, 0, 0.12), light: true }
+        : { bg: solid(22, 22, 26, a * 0.5), border: edge(255, 255, 255, 0.16), light: false };
     case "white":
-      return { bg: solid(255, 255, 255), border: edge(0, 0, 0, 0.1) };
+      return { bg: solid(255, 255, 255), border: edge(0, 0, 0, 0.1), light: true };
     case "black":
-      return { bg: solid(16, 16, 19), border: edge(255, 255, 255, 0.1) };
+      return { bg: solid(16, 16, 19), border: edge(255, 255, 255, 0.1), light: false };
     case "gray":
-      return { bg: solid(52, 54, 61), border: edge(255, 255, 255, 0.14) };
+      return { bg: solid(52, 54, 61), border: edge(255, 255, 255, 0.14), light: false };
     case "aurora":
-      return { bg: grad("#1e3a8a", "#0d9488"), border: edge(255, 255, 255) };
+      return { bg: grad("#1e3a8a", "#0d9488"), border: edge(255, 255, 255), light: false };
     case "sunset":
-      return { bg: grad("#7c2d12", "#831843"), border: edge(255, 255, 255) };
+      return { bg: grad("#7c2d12", "#831843"), border: edge(255, 255, 255), light: false };
     case "forest":
-      return { bg: grad("#14532d", "#134e4a"), border: edge(255, 255, 255) };
+      return { bg: grad("#14532d", "#134e4a"), border: edge(255, 255, 255), light: false };
     case "custom": {
       const [r, g, b] = hexToRgb(style.bg_custom);
       // 自定义色按亮度挑描边：浅色底用深描边，否则边框会糊在背景里
       const bright = (r * 299 + g * 587 + b * 114) / 1000 > 150;
-      return { bg: solid(r, g, b), border: bright ? edge(0, 0, 0, 0.12) : edge(255, 255, 255, 0.14) };
+      return { bg: solid(r, g, b), border: bright ? edge(0, 0, 0, 0.12) : edge(255, 255, 255, 0.14), light: bright };
     }
     case "auto":
     default:
       // 自动 = 跟随主题：深色用近黑、浅色用白（旧版白卡片在浅色下就是这一档）
-      return light
-        ? { bg: solid(255, 255, 255), border: edge(0, 0, 0, 0.08) }
-        : { bg: solid(29, 29, 32), border: edge(255, 255, 255, 0.1) };
+      return themeLight
+        ? { bg: solid(255, 255, 255), border: edge(0, 0, 0, 0.08), light: true }
+        : { bg: solid(29, 29, 32), border: edge(255, 255, 255, 0.1), light: false };
   }
 }
 
-/** 把显示项 / 背景落到 DOM 上（根类名控制哪些文字隐藏，CSS 变量控制底色与描边） */
+/**
+ * 把显示项 / 背景落到 DOM 上（根类名控制哪些文字隐藏，CSS 变量控制底色 / 描边 / 图标色）
+ *
+ * 图标色（--icon）跟**卡片底色**走，不跟主题走：zcode / cursor / kimi / grok 这些 svg 用
+ * fill="currentColor"，底色改白而主题还是深色时，浅色图标会整片消失（实测用户把背景设成
+ * 白色后，ZCode 的 Z 就变成白底白字）。浅色卡片配深图标、深色卡片配浅图标，两边都看得见。
+ */
 function applyStyle() {
   const root = document.documentElement;
   root.classList.toggle("hide-name", !style.show_name);
@@ -867,9 +873,12 @@ function applyStyle() {
   const fg = typeof style.font_color === "string" ? style.font_color : "";
   if (/^#[0-9a-fA-F]{6}$/.test(fg)) root.style.setProperty("--fg", fg);
   else root.style.removeProperty("--fg");
-  const { bg, border } = bgCss();
+  const { bg, border, light } = bgCss();
   root.style.setProperty("--card-bg", bg);
   root.style.setProperty("--card-border", border);
+  // currentColor 的图标（zcode / cursor / kimi / grok …）按底色取反，见本函数上方的说明。
+  // 写行内变量：widget.html 的 :root 值只是首帧（applyStyle 之前）的兜底
+  root.style.setProperty("--icon", light ? "#232327" : "#e8e8ea");
 }
 
 function render() {

@@ -49,11 +49,6 @@ const DOUBLE_TIP =
   "开着的时候要连点两下才切窗口（第一下只算“我点了它”，500 毫秒内第二下才动手）。" +
   "默认关 = 单击就走。单击没反应一般是应用焦点丢在远控/触摸板上，改成双击更稳";
 
-const LAUNCH_TIP =
-  "应用根本没开着时，点图标顺手把它启动起来，不用先去开始菜单找。" +
-  "目前只登记了 Store 版 Codex 的启动方式（其它 agent 还是只提示“没启动”）。" +
-  "默认关：不想让点一下冒出一个应用就留着它";
-
 const FONT_TIP =
   "卡片里名字的字号（9–14px）；状态、用时按它成比例缩放，行高不变。" +
   "改完立刻生效，能放下的字变多、放不下的仍然省略";
@@ -401,29 +396,7 @@ onUnmounted(() => {
           <span class="track"></span>
         </label>
       </div>
-      <div class="setting-row">
-        <div class="setting-text">
-          <div class="label-line">
-            <span class="setting-label label-text">没打开就启动它</span>
-            <span v-tooltip="LAUNCH_TIP" class="help-mark" role="img" :aria-label="LAUNCH_TIP">
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="8" cy="8" r="6.1" />
-                <path d="M8 4.9v4" />
-                <circle class="dot" cx="8" cy="11.1" r="0.9" />
-              </svg>
-            </span>
-          </div>
-        </div>
-        <label class="switch">
-          <input
-            type="checkbox"
-            :checked="config.widget.launch_when_missing"
-            @change="toggle('launch_when_missing', ($event.target as HTMLInputElement).checked)"
-          />
-          <span class="track"></span>
-        </label>
-      </div>
-      <div class="hint mt-12">上面两项只在「点击图标切换到前台」开着时有用。</div>
+      <div class="hint mt-12">「需要双击」只在「点击图标切换到前台」开着时有用。</div>
     </div>
 
     <div class="group-title">外观</div>

@@ -307,7 +307,6 @@ struct WidgetPatch {
     show_dot: Option<bool>,
     click_activate: Option<bool>,
     activate_on_double: Option<bool>,
-    launch_when_missing: Option<bool>,
     completed_keep: Option<u32>,
     completed_dismiss_sec: Option<u64>,
     bg: Option<String>,
@@ -355,9 +354,6 @@ impl ConfigPatch {
             }
             if let Some(v) = value.activate_on_double {
                 current.widget.activate_on_double = v;
-            }
-            if let Some(v) = value.launch_when_missing {
-                current.widget.launch_when_missing = v;
             }
             if let Some(v) = value.completed_keep {
                 // 上限 20：卡片高度 = 行数 × 26px，再多就不是「悬浮窗」了
@@ -476,19 +472,11 @@ pub async fn set_widget_pinned(webview: Webview, state: State<'_, Arc<AppState>>
 /// 失败文案（「没启动」/「在运行但没有窗口」）由 crate::activate 给出，前端直接浮在
 /// 那一行上——所以判断口径只在那边维护一份。
 #[tauri::command]
-pub async fn activate_agent_window(
-    webview: Webview,
-    state: State<'_, Arc<AppState>>,
-    agent: String,
-) -> Result<(), String> {
+pub async fn activate_agent_window(webview: Webview, agent: String) -> Result<(), String> {
     require_window(&webview, WIDGET_ONLY)?;
-    // 「没打开就顺手启动」是用户的选择，读一次就够（别把它写进前端参数：
-    // 悬浮窗不该替后端决定行为，配置只有一份真相）
-    let launch = crate::state::read(&state.config).widget.launch_when_missing;
     // EnumWindows / SetForegroundWindow 是同步 Win32 调用（毫秒级），
-    // 但等前台线程放行偶发会慢一拍、启动应用还要轮询等窗口（最多 6 秒），
-    // 放 spawn_blocking 免得占住 tokio 工作线程
-    tokio::task::spawn_blocking(move || crate::activate::activate(&agent, launch))
+    // 但等前台线程放行偶发会慢一拍，放 spawn_blocking 免得占住 tokio 工作线程
+    tokio::task::spawn_blocking(move || crate::activate::activate(&agent))
         .await
         .map_err(|e| e.to_string())?
 }

@@ -1,24 +1,31 @@
 //! 点悬浮窗行内的 agent 图标 → 把这个 agent 的桌面窗口提到前台。
 //!
 //! **只做到窗口级，不跳会话**：调研过三家桌面端的深链，只有 Codex 支持会话级
-//! （`codex://threads/<id>`）；ZCode 只能到「打开这个工程」，dsh 只认 `dsh://open`
+//! （codex://threads/<id>）；ZCode 只能到「打开这个工程」，dsh 只认 dsh://open
 //! 提窗口。与其做半套「有时跳有时不跳」，不如统一成「把那个应用的窗口端到前面」——
 //! 到了跟前再点一下会话，行为一致，也不用替每个 agent 维护一套深链。
 //!
 //! 认窗口走三步，顺序固定：
-//! 1. 按进程可执行文件名（`AGENT_EXES`）找**可见**窗口。最准，但各家的安装名五花八门；
+//! 1. 按进程可执行文件名（AGENT_EXES）找**可见**窗口。最准，但各家的安装名五花八门；
 //! 2. 退一步按窗口标题里含 agent 显示名（"Codex" / "DeepSeekRuntime" …）。
 //!    第 1 步漏配时，至少不会把「明明开着的应用」报成「没启动」；
 //! 3. 再退一步按可执行文件名找**不可见**窗口（最小化到托盘 / 藏在后台的宿主窗），
 //!    把它 SW_SHOW 出来再提。第 2 步只在可见窗口上做：隐藏的工具窗标题里常带应用名
-//!    （"…Tray"、"GDI+ Window (…)"),拿它匹配等于把用户根本看不见的窗亮出来。
+//!    （"…Tray"、"GDI+ Window (…)"），拿它匹配等于把用户根本看不见的窗亮出来。
 //!
-//! 「没启动」与「在运行但没有窗口」分开报，判据是**进程有没有挂着顶层窗口**：
-//! 只看进程名会把 `codex.exe app-server` 这类命令行进程算成「应用开着」（实测就是这么
+//! **覆盖层窗要排掉**：ChatGPT 桌面版（Store 版）除了主窗口还挂着一个
+//! WS_EX_TOOLWINDOW + WS_EX_TRANSPARENT 的透明浮层（同样叫 "ChatGPT"，同样
+//! IsWindowVisible）。它是 Z 序最上面的，先到先得就会选中它：SetForegroundWindow
+//! 照样返回成功，桌面却什么都不会变——实测用户点图标「毫无反应」就是这么来的。
+//! 判据见 is_overlay_style：带 TOOLWINDOW / TRANSPARENT / NOACTIVATE 的顶层窗口
+//! 先放一边，真没别的窗口了才退回去用它。
+//!
+//! 「没启动」与「在运行但没有窗口」分开报，判据是**进程有没有挂着像样的顶层窗口**：
+//! 只看进程名会把 codex.exe app-server 这类命令行进程算成「应用开着」（实测就是这么
 //! 误导用户的），而这种进程根本没有 GUI 窗口可提。
 //!
-//! Store（MSIX）应用没法「按路径拉起」：它们靠 AUMID 激活，见 `AGENT_APPX`
-//! 与 `launch_appx`。默认不启动（配置项 launch_when_missing）。
+//! **不负责启动应用**：用户明确不需要这个副作用（点一下冒出个应用），所以这里只切窗口，
+//! 没开就如实报「没启动」。
 //!
 //! 手写 Win32 extern 而不引 windows crate：与本仓 glow.rs 同款做法，
 //! 为了「枚举窗口 + 提前台」拉一整套 windows-sys 进来不值当。
@@ -57,26 +64,17 @@ const AGENT_EXES: &[(&str, &[&str])] = &[
     ("doubao-work", &["doubao.exe", "doubao work.exe"]),
 ];
 
-/// agent id → Store（MSIX）包的应用标识 `<PackageFamilyName>!<AppId>`。
-///
-/// 打包应用没有可以可靠直接执行的 exe 路径（Program Files\WindowsApps 里那层目录带
-/// 版本号和哈希，且执行受包标识约束），唯一的正规入口就是 AUMID：
-/// `explorer.exe shell:AppsFolder\<AUMID>`。名字取自本机实测
-/// （`Get-StartApps` → "ChatGPT => OpenAI.Codex_2p2nqsd0c76g0!App"）。
-const AGENT_APPX: &[(&str, &str)] = &[("codex", "OpenAI.Codex_2p2nqsd0c76g0!App")];
-
-/// 把某个 agent 的窗口提到前台。`agent_id` 是 AgentKind 的 id（widget.ts 的 data-agent）。
+/// 把某个 agent 的窗口提到前台。agent_id 是 AgentKind 的 id（widget.ts 的 data-agent）。
 ///
 /// 返回的 Err 文案会被前端原样浮在那一行上，所以要写成给人看的话。
-pub fn activate(agent_id: &str, launch: bool) -> Result<(), String> {
+pub fn activate(agent_id: &str) -> Result<(), String> {
     let label: &'static str = AgentKind::from_id(agent_id).map(|k| k.display_name()).unwrap_or("这个 agent");
     let exes: &'static [&'static str] = AGENT_EXES
         .iter()
         .find(|(id, _)| *id == agent_id)
         .map(|(_, exes)| *exes)
         .unwrap_or(&[]);
-    let appx: Option<&'static str> = AGENT_APPX.iter().find(|(id, _)| *id == agent_id).map(|(_, aumid)| *aumid);
-    imp::activate(label, exes, appx, launch)
+    imp::activate(label, exes)
 }
 
 #[cfg(windows)]
@@ -92,8 +90,24 @@ mod imp {
     /// GetAncestor：取「根属主窗口」。一个应用常有好几个顶层窗口（工具栏、隐藏的宿主窗），
     /// 只认根属主，避免把某个附属小窗提到前台
     const GA_ROOTOWNER: u32 = 2;
+    /// GetWindowLongW 的 index：扩展风格
+    const GWL_EXSTYLE: i32 = -20;
     const SW_RESTORE: i32 = 9;
     const SW_SHOW: i32 = 5;
+
+    // 扩展风格：这三样同时出现在「看得见但不该被当成主窗口」的浮层上
+    // （ChatGPT 桌面版那个 566x983 的透明层就是 TOOLWINDOW | TRANSPARENT）
+    const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+
+    /// 是不是「浮层 / 工具窗」这类不该被提上来的窗口。
+    ///
+    /// 只看这三样，**不看 WS_EX_LAYERED / WS_EX_NOREDIRECTIONBITMAP**：
+    /// 透明窗口（本仓悬浮窗、Tauri 的 Codex++）自己就带这两个，排掉会把真窗口也排掉。
+    fn is_overlay_style(exstyle: u32) -> bool {
+        exstyle & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0
+    }
 
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -102,6 +116,7 @@ mod imp {
         fn IsIconic(hwnd: Hwnd) -> i32;
         fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
         fn GetWindowTextW(hwnd: Hwnd, buf: *mut u16, max: i32) -> i32;
+        fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
         fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
         fn GetAncestor(hwnd: Hwnd, flags: u32) -> Hwnd;
         fn GetForegroundWindow() -> Hwnd;
@@ -156,20 +171,26 @@ mod imp {
 
     /// 一趟 EnumWindows 的扫描结果（分组见模块注释的「认窗口走三步」）。
     struct Scan {
-        /// 可见、有标题、按 exe 命中的顶层窗口，Z 序（第一个 = 最上面那个）
+        /// 可见、有标题、按 exe 命中的正常顶层窗口，Z 序（第一个 = 最上面那个）
         visible_exe: Vec<Hwnd>,
         /// 可见、有标题、按标题命中的（exe 名单漏配时的兜底）
         visible_title: Vec<Hwnd>,
+        /// 可见、有标题、但风格是浮层 / 工具窗的（ChatGPT 那个透明层）：最后才考虑
+        overlay_exe: Vec<Hwnd>,
         /// 不可见但确实属于该 exe 的顶层窗口（托盘 / 藏在后台）：亮出来再提
         hidden_exe: Vec<Hwnd>,
-        /// 该 exe 的进程是否挂着顶层窗口 —— 用来区分「没启动」与「在跑但没窗口」
+        /// 该 exe 的进程是否挂着**正常的**顶层窗口 —— 用来区分「没启动」与「在跑但没窗口」
         owns_window: bool,
     }
 
     impl Scan {
-        /// 最该提上来那个窗口：先可见 + 按 exe，再按标题，最后才是隐藏窗
+        /// 最该提上来那个窗口：先可见 + 按 exe，再按标题，再浮层，最后才是隐藏窗
         fn best(&self) -> Option<Hwnd> {
-            self.visible_exe.first().or_else(|| self.visible_title.first()).copied()
+            self.visible_exe
+                .first()
+                .or_else(|| self.visible_title.first())
+                .or_else(|| self.overlay_exe.first())
+                .copied()
         }
     }
 
@@ -199,23 +220,29 @@ mod imp {
         let visible = IsWindowVisible(hwnd) != 0;
         // 没有标题的窗口是工具窗 / 隐藏宿主（用户认的是标题）
         let titled = GetWindowTextLengthW(hwnd) > 0;
+        let overlay = is_overlay_style(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32);
         let name = names.entry(pid).or_insert_with(|| exe_name(pid));
         if let Some(name) = name.as_deref() {
             if exes.contains(&name) {
-                // 挂着窗口就是「应用开着」——哪怕没标题、看不见
-                scan.owns_window = true;
+                // 挂着正常的顶层窗口就是「应用开着」——哪怕没标题、看不见。
+                // 浮层不算：否则只剩一个透明浮层的应用会被报成「在运行但没找到窗口」
+                if !overlay {
+                    scan.owns_window = true;
+                }
                 if titled {
-                    if visible {
-                        scan.visible_exe.push(hwnd);
-                    } else {
+                    if !visible {
                         scan.hidden_exe.push(hwnd);
+                    } else if overlay {
+                        scan.overlay_exe.push(hwnd);
+                    } else {
+                        scan.visible_exe.push(hwnd);
                     }
                 }
             }
         }
         // 标题兜底只在可见窗口上做：隐藏的工具窗标题里常带应用名（"…Tray"），
         // 拿它匹配等于把用户根本看不见的窗亮出来
-        if visible && titled && !label.is_empty() {
+        if visible && titled && !overlay && !label.is_empty() {
             let title = window_title(hwnd).to_lowercase();
             if title.contains(&label.to_lowercase()) {
                 scan.visible_title.push(hwnd);
@@ -259,7 +286,13 @@ mod imp {
         let mut ctx = Ctx {
             exes,
             label,
-            scan: Scan { visible_exe: Vec::new(), visible_title: Vec::new(), hidden_exe: Vec::new(), owns_window: false },
+            scan: Scan {
+                visible_exe: Vec::new(),
+                visible_title: Vec::new(),
+                overlay_exe: Vec::new(),
+                hidden_exe: Vec::new(),
+                owns_window: false,
+            },
             names: HashMap::new(),
         };
         unsafe {
@@ -268,27 +301,7 @@ mod imp {
         ctx.scan
     }
 
-    /// 用 AUMID 启动 Store（MSIX）应用：explorer.exe 会把 shell:AppsFolder\<AUMID>
-    /// 交给外壳激活器。explorer 自身瞬间返回（真正的启动由外壳进程完成），
-    /// 所以启动完还要轮询等窗口。
-    fn launch_appx(aumid: &str) -> Result<(), String> {
-        let explorer = std::env::var("SystemRoot")
-            .map(|root| format!("{root}\\explorer.exe"))
-            .unwrap_or_else(|_| "explorer.exe".to_string());
-        // 不要 .output()：那会等 explorer 退出（它要几毫秒，且我们不需要它的输出）
-        std::process::Command::new(explorer)
-            .arg(format!("shell:AppsFolder\\{aumid}"))
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("启动失败：{e}"))
-    }
-
-    pub fn activate(
-        label: &'static str,
-        exes: &'static [&'static str],
-        appx: Option<&'static str>,
-        launch: bool,
-    ) -> Result<(), String> {
+    pub fn activate(label: &'static str, exes: &'static [&'static str]) -> Result<(), String> {
         let scan = scan_windows(label, exes);
         // 先 exe，再标题；同一个应用有多个窗口时取 Z 序最上面的那个
         if let Some(hwnd) = scan.best() {
@@ -304,21 +317,6 @@ mod imp {
         // 进程挂着窗口却一个都提不上来（虚拟桌面、权限）：别误导成「没启动」
         if scan.owns_window {
             return Err(format!("{label} 在运行，但没找到窗口"));
-        }
-        // 应用没开：按需启动（默认关）。启动完轮询等窗口，等到就顺手提到前台
-        if launch {
-            if let Some(aumid) = appx {
-                launch_appx(aumid)?;
-                // 冷启动 Electron 要几秒；每 250ms 扫一次，最多 6 秒
-                for _ in 0..24 {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    if let Some(hwnd) = scan_windows(label, exes).best() {
-                        let _ = focus(hwnd); // 提不上前台也不算失败：窗口已经开了
-                        return Ok(());
-                    }
-                }
-                return Err(format!("{label}：已经发起启动，但 6 秒内没等到窗口"));
-            }
         }
         Err(format!("{label} 没启动"))
     }
@@ -340,17 +338,6 @@ mod tests {
         // 表里的 id 必须都能被 AgentKind 认出来：写错一个字母，那一行就永远命中不了
         for (id, _) in AGENT_EXES {
             assert!(AgentKind::from_id(id).is_some(), "未知 agent id: {id}");
-        }
-    }
-
-    #[test]
-    fn appx_table_is_well_formed() {
-        // AUMID 必须写成 <PackageFamilyName>!<AppId>，写错一个字符就激活不了，
-        // 而且失败是静默的（explorer 不报错），所以在这里卡一道
-        for (id, aumid) in AGENT_APPX {
-            assert!(AgentKind::from_id(id).is_some(), "未知 agent id: {id}");
-            let (pfn, app) = aumid.split_once('!').expect("AUMID 必须含 '!'");
-            assert!(!pfn.is_empty() && !app.is_empty(), "AUMID 不完整: {aumid}");
         }
     }
 

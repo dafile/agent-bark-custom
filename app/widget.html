@@ -45,12 +45,21 @@
         */
         --fs: 12px;
         --fg: #e8e8ea;
+        /*
+          图标色：只给「用 currentColor 上色」的 svg（zcode、cursor、kimi、grok 等）当颜色来源。
+          真正的值由 applyStyle 按**卡片底色**深浅写进行内变量（见 widget.ts 的 bgCss），
+          这里只是首帧兜底——不靠继承（CanvasText）是因为它跟 color-scheme 走，
+          底色改白而主题仍是深色时，图标会变成白底白字（实测：ZCode 的 Z 整片消失）。
+        */
+        --icon: #e8e8ea;
       }
       :root[data-theme="light"] {
         color-scheme: light;
         --card-bg: rgba(255, 255, 255, 0.94);
         --card-border: rgba(213, 213, 220, 0.95);
         --fg: #232327;
+        /* 浅色主题的首帧兜底：applyStyle 之后由卡片底色决定 */
+        --icon: #232327;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -120,7 +129,7 @@
         记号保持中性灰（父回合正常结束不是错误，不该用告警色吓人）。
       */
       .row-item.orphan .tree { font-size: 10px; }
-      .agent-icon { display: inline-flex; flex-shrink: 0; }
+      .agent-icon { display: inline-flex; flex-shrink: 0; color: var(--icon); }
       .agent-icon svg { width: 15px; height: 15px; display: block; }
       .name {
         /* 主标签可以是项目名（有则用，见 widget.ts 的 rowLabel）：两种标签都可能较长，
