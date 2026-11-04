@@ -35,9 +35,6 @@ chrono = { workspace = true }
 tracing = { workspace = true }
 # 「关于」页检查更新用（阻塞客户端，与 bark-channels 的 webhook 同一套）
 reqwest = { workspace = true }
-# 悬浮窗「毛玻璃」背景：Windows 上是 DWM 合成层的 acrylic 模糊，
-# CSS 的 backdrop-filter 在透明窗口上模糊不到桌面（页面底下没有可模糊的内容）
-window-vibrancy = "0.6"
 # 最小订阅者：仅 fmt + std（不启用 ansi/env-filter，避免额外依赖）。
 # 没有订阅者时 tracing::warn! 是空操作，用户看不到任何告警。
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }

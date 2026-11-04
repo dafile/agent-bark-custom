@@ -93,8 +93,8 @@ const FONT_COLOR_TIP =
 const opacityPct = computed(() => Math.round((config.value?.widget.bg_opacity ?? 0.92) * 100));
 
 const BG_TIP =
-  "窗口本身是透明的：卡片底色的不透明度就是「看得见的透明」。渐变预设同样透出桌面。" +
-  "「毛玻璃」是系统级的 acrylic 模糊，把卡片背后的桌面磨砂掉——不透明度越低，磨砂越明显";
+  "窗口本身是透明的：卡片底色的不透明度就是「看得见的透明」。渐变预设同样透出桌面，" +
+  "不透明度越低越能看见背后的内容";
 
 async function load() {
   loadError.value = "";

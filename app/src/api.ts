@@ -486,7 +486,6 @@ export const ELAPSED_FORMATS: { id: string; name: string; sample: string; tip: s
 
 export const WIDGET_BACKGROUNDS: { id: string; label: string; swatch: string }[] = [
   { id: "auto", label: "跟随主题", swatch: "linear-gradient(135deg, #2a2a30, #f2f2f5)" },
-  { id: "acrylic", label: "毛玻璃", swatch: "linear-gradient(135deg, rgba(120,170,255,.55), rgba(255,180,220,.55))" },
   { id: "white", label: "纯白", swatch: "linear-gradient(135deg, #ffffff, #ececf1)" },
   { id: "black", label: "纯黑", swatch: "linear-gradient(135deg, #101013, #26262c)" },
   { id: "gray", label: "石墨", swatch: "linear-gradient(135deg, #34363d, #4a4d56)" },

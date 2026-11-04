@@ -858,12 +858,6 @@ function bgCss(): { bg: string; border: string; light: boolean } {
     return `linear-gradient(135deg, rgba(${r1}, ${g1}, ${b1}, ${a}) 0%, rgba(${r2}, ${g2}, ${b2}, ${a}) 100%)`;
   };
   switch (style.bg) {
-    case "acrylic":
-      // 毛玻璃：真正的模糊在窗口这一层（Rust 的 apply_acrylic，见 widget.rs），
-      // 页面这边只能上色。底色压到一半，模糊才透得出来；不透明度滑块照常缩放它
-      return themeLight
-        ? { bg: solid(255, 255, 255, a * 0.5), border: edge(0, 0, 0, 0.12), light: true }
-        : { bg: solid(22, 22, 26, a * 0.5), border: edge(255, 255, 255, 0.16), light: false };
     case "white":
       return { bg: solid(255, 255, 255), border: edge(0, 0, 0, 0.1), light: true };
     case "black":

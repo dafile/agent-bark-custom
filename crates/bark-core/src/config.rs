@@ -226,9 +226,8 @@ pub struct WidgetConfig {
     pub done_band: bool,
 
     // ---- 外观 ----
-    /// 背景预设 id：auto（跟随主题）| acrylic（毛玻璃）| white | black | gray
-    /// | aurora | sunset | forest | custom。
-    /// acrylic 需要 Rust 侧给窗口加系统级模糊（见 widget.rs 的 apply_bg_effect）
+    /// 背景预设 id：auto（跟随主题）| white | black | gray | aurora | sunset
+    /// | forest | custom。未知值一律回落 auto（见 widget.rs 的 canon_bg）
     pub bg: String,
     /// 背景不透明度 0.2–1.0，乘在预设色的 alpha 上（1.0 = 预设原色）
     pub bg_opacity: f64,
