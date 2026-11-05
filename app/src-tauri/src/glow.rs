@@ -59,9 +59,10 @@ pub const GLOW_EVENT: &str = "glow://state";
 // 观感参数（写死）
 // ---------------------------------------------------------------------------
 
-// 「外观与节奏」曾开放在设置页，现已固定为下面的常量（即原 UI 默认值），
-// 随 payload 下发给覆盖层。速度 6 = 参考稿的原始节奏 = 倍率 1.0（呼吸 2.4s / 流光 2.8s）；
-// 全屏时长 = 原公式 `3_000 / 1.0` 的结果。
+// 「外观」曾开放在设置页，速度/强度/线宽仍固定为下面的常量（即原 UI 默认值），
+// 随 payload 下发给覆盖层。速度 6 = 参考稿的原始节奏 = 倍率 1.0（呼吸 2.4s / 流光 2.8s）。
+// 全屏特效的「一轮时长 / 重复轮数」重新开放为设置项（GlowConfig.burst_sec / burst_count），
+// 默认 3 秒 × 1 轮 = 旧版节奏；实际时长由 payload_with_burst 下发。
 const GLOW_SPEED_CSS: &str = "1.00";
 const GLOW_INTENSITY_CSS: &str = "1.00";
 /// 流光细线宽度（逻辑 px，**按 1080p 屏高校准**）：各 glow 窗口在前端按自身
@@ -74,7 +75,6 @@ const GLOW_INTENSITY_CSS: &str = "1.00";
 const GLOW_WIDTH: u32 = 6;
 const GLOW_RADIUS: u32 = 0;
 const GLOW_OPACITY: f32 = 0.9;
-const GLOW_BURST_MS: u32 = 3_000;
 /// 「完成」绿色停留时长（ms），到点自动淡出
 const GLOW_COMPLETED_HOLD_MS: u64 = 6_000;
 /// 「失败」（意外终止）色停留时长（ms）
@@ -259,8 +259,11 @@ pub struct GlowPayload {
     /// 本次颜色特效的触发序号（0 = 尚无触发）。
     /// 前端记住上一次的值，序号变了才补放一次全屏特效。
     pub burst: u64,
-    /// 一次全屏特效的时长（ms）
+    /// 一次全屏特效**单轮**的时长（ms）= GlowConfig.burst_sec × 1000
     pub burst_ms: u32,
+    /// 一次触发连续播放几轮（1–20）。雾散/扫描靠 CSS animation-iteration-count
+    /// 得到 N 个起伏，矩阵雨按「单轮 × 轮数」连播一场；总时长 = burst_ms × burst_count。
+    pub burst_count: u32,
     /// 全屏特效的颜色，与边缘色**解耦**：多会话并行时一个会话完成/失败，
     /// 边缘保持思考色持续呼吸，全屏按事件角色（完成 / 失败）补放一次。
     pub burst_color: String,
@@ -277,6 +280,14 @@ fn payload_with_burst(cfg: &GlowConfig, state: GlowState, burst: GlowState) -> G
     // 每状态类型：那一行选「无」时对应通道整个不亮（edge/fullscreen 为 false）
     let edge_effect = cfg.edge_effect_for(state.config_key());
     let burst_effect = cfg.burst_effect_for(burst.config_key());
+    // 终态停留不能短于一次全屏特效的总时长：#glow.on 一淡出会连 #burst 一起压暗，
+    // 多轮还没播完就看不见了。非终态 hold=0 = 常驻，绝不能按总时长改成倒计时
+    // （「还在跑但灯自己灭了」比不亮更糟）。
+    let hold = if state.is_terminal() {
+        state.hold_ms().max(cfg.burst_total_ms())
+    } else {
+        state.hold_ms()
+    };
     GlowPayload {
         state,
         color: state.color().to_string(),
@@ -288,15 +299,23 @@ fn payload_with_burst(cfg: &GlowConfig, state: GlowState, burst: GlowState) -> G
         restart_edge: false,
         speed: GLOW_SPEED_CSS.to_string(),
         intensity: GLOW_INTENSITY_CSS.to_string(),
-        hold_ms: state.hold_ms(),
+        hold_ms: hold,
         width: GLOW_WIDTH,
         radius: GLOW_RADIUS,
         opacity: GLOW_OPACITY,
         fullscreen: cfg.fullscreen && burst_effect.is_some(),
         fullscreen_effect: burst_effect.unwrap_or("fog").to_string(),
         burst: current_burst(),
-        burst_ms: GLOW_BURST_MS,
+        burst_ms: cfg.burst_round_ms(),
+        burst_count: cfg.burst_count.clamp(1, 20),
     }
+}
+
+/// 设置页预览的停留时长：跟「完成」一致，且至少覆盖一次全屏特效的总时长，
+/// 否则多轮还没播完预览就被 end_preview 收掉了。
+pub fn preview_hold_ms(state: &Arc<AppState>) -> u64 {
+    let total = read(&state.config).glow.sanitize().burst_total_ms();
+    GlowState::Completed.hold_ms().max(total).max(3_000)
 }
 
 // ---------------------------------------------------------------------------
@@ -896,12 +915,14 @@ fn ensure_burst_windows(app: &AppHandle, cfg: &GlowConfig, p: &GlowPayload) -> V
     fresh
 }
 
-/// 特效窗口「播完即毁」的定时器：`burst_ms` + 渐隐缓冲后，若期间没有更新的
+/// 特效窗口「播完即毁」的定时器：单轮时长 × 轮数 + 渐隐缓冲后，若期间没有更新的
 /// 一次特效（序号对不上即作废——与预览恢复定时器的认领模式同一套路），整组销毁。
 /// 连发特效时窗口被复用，只有最后一次触发的定时器真正动手。
 fn schedule_burst_destroy(app: &AppHandle, p: &GlowPayload) {
     let seq = p.burst;
-    let ms = u64::from(p.burst_ms) + BURST_DESTROY_BUFFER_MS;
+    // 多轮时窗口必须活到最后一轮播完；只按单轮算会在第 1 轮结束就整组销毁。
+    let total = u64::from(p.burst_ms) * u64::from(p.burst_count.clamp(1, 20));
+    let ms = total + BURST_DESTROY_BUFFER_MS;
     let app = app.clone();
     // 必须用 tauri::async_runtime::spawn 而不是 tokio::spawn：本函数在 emit 的
     // 主线程调用链上，主线程不在 tokio 运行时上下文里，tokio::spawn 会当场
@@ -1542,7 +1563,8 @@ mod tests {
         assert_eq!(p.width, GLOW_WIDTH);
         assert_eq!(p.radius, GLOW_RADIUS);
         assert_eq!(p.opacity, GLOW_OPACITY);
-        assert_eq!(p.burst_ms, GLOW_BURST_MS);
+        assert_eq!(p.burst_ms, 3_000, "默认一轮 3 秒 = 旧版节奏");
+        assert_eq!(p.burst_count, 1, "默认只播一轮 = 旧版节奏");
         // sanitize 不得改动显式给出的开关
         let cfg = GlowConfig { edge: true, fullscreen: false, ..Default::default() }.sanitize();
         let p = payload(&cfg, GlowState::Running);
@@ -1553,6 +1575,22 @@ mod tests {
         assert_eq!(payload(&cfg, GlowState::Running).sides, "all");
         let cfg = GlowConfig { edge_position: "bottom".into(), ..Default::default() };
         assert_eq!(payload(&cfg, GlowState::Running).sides, "top");
+    }
+
+    #[test]
+    fn burst_timing_reaches_payload_and_holds_until_last_round() {
+        // 2 秒 × 3 轮 = 6 秒，未超过「完成」原本的 6 秒停留
+        let cfg = GlowConfig { burst_sec: 2, burst_count: 3, ..Default::default() }.sanitize();
+        let p = payload(&cfg, GlowState::Completed);
+        assert_eq!((p.burst_ms, p.burst_count), (2_000, 3));
+        assert_eq!(p.hold_ms, 6_000);
+        // 4 秒 × 3 轮 = 12 秒：终态停留必须跟着顶到总时长，否则动画没播完灯先淡出
+        let cfg = GlowConfig { burst_sec: 4, burst_count: 3, ..Default::default() }.sanitize();
+        let p = payload(&cfg, GlowState::Completed);
+        assert_eq!(p.hold_ms, 12_000);
+        // 非终态仍是常驻，不能因为多轮变成倒计时
+        let p = payload(&cfg, GlowState::Running);
+        assert_eq!(p.hold_ms, 0);
     }
 
     #[test]

@@ -71,6 +71,8 @@
         /* 辉光强度倍率：控制内辉光「往里渗」的范围（由 Rust 侧下发，观感已写死） */
         --glow: 1;
         --burst: 3000ms;
+        /* 每次触发连播几轮：由 glow.ts 的 playBurst 按 payload.burst_count 覆盖 */
+        --burst-count: 1;
       }
 
       * {
@@ -642,6 +644,7 @@
       */
       #burst[data-effect="fog"].on {
         animation: burst-env var(--burst) ease-in-out both;
+        animation-iteration-count: var(--burst-count);
       }
 
       /* 扫描没有容器包络：容器直接全亮（基础态 opacity:0 是给雾散用的） */
@@ -758,11 +761,13 @@
       */
       .burst.on .burst-pulse {
         animation: burst-pulse var(--burst) cubic-bezier(0.3, 0.05, 0.35, 1) both;
+        animation-iteration-count: var(--burst-count);
         will-change: transform, opacity;
       }
 
       .burst.on .burst-haze {
         animation: burst-haze var(--burst) cubic-bezier(0.3, 0.1, 0.45, 1) both;
+        animation-iteration-count: var(--burst-count);
         will-change: transform, opacity;
       }
 
@@ -777,6 +782,7 @@
 
       .burst.on .burst-wash {
         animation: burst-wash-in var(--burst) ease-in-out both;
+        animation-iteration-count: var(--burst-count);
       }
 
       @keyframes burst-wash-in {
@@ -871,6 +877,7 @@
 
       #burst[data-effect="scan"].on .scan {
         animation: scan-down var(--burst) cubic-bezier(0.55, 0.1, 0.5, 0.9) both;
+        animation-iteration-count: var(--burst-count);
         will-change: transform, opacity;
       }
 

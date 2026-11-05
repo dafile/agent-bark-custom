@@ -50,7 +50,9 @@
     //   edge_effects  ：none=不亮 / breathing=呼吸 / comet=流光
     //   burst_effects ：none=不放 / fog=雾散 / scan=扫描 / rain=矩阵雨
     "edge_effects":  { "thinking": "comet",     "waiting": "comet",     "completed": "comet",     "failed": "comet" },
-    "burst_effects": { "thinking": "scan",      "waiting": "scan",      "completed": "scan",      "failed": "scan" }
+    "burst_effects": { "thinking": "scan",      "waiting": "scan",      "completed": "scan",      "failed": "scan" },
+    "burst_sec": 3,               // 全屏特效一轮秒数（1–10，默认 3）
+    "burst_count": 1              // 每次触发重复轮数（1–20，默认 1）；总时长 = 秒数 × 轮数
   },
   "widget": {
     "enabled": true,              // 悬浮窗总开关（关闭后不创建窗口；GUI「悬浮窗」页 / 右键菜单改）
@@ -209,6 +211,10 @@
 > 打开 `glow.fullscreen` 且触发角色那行没选「无」时，每次颜色亮起（状态真的变化、
 > 终态重发，或多会话并行时的完成 / 失败事件）会在整屏补放一次，渐显渐隐；
 > 同一状态的重复心跳不会重放。
+>
+> **节奏可调**：`glow.burst_sec`（一轮 1–10 秒，默认 3）× `glow.burst_count`（1–20 轮，默认 1）
+> 决定一次全屏特效的总时长；雾散 / 扫描按轮数重复起伏，矩阵雨按总时长连播一场。
+> 终态停留、预览恢复与特效窗口销毁都按总时长对齐；边缘灯带是常驻状态，不受轮数影响。
 >
 > 唯一不重放的例外是**窗口重建**：显示器数量变化（热插拔 / 改「生效显示器」）时覆盖窗会
 > 全量重建，此时注入的初始态只是一份「现在长什么样」的快照——颜色照常显示（还在跑的

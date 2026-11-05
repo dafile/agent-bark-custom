@@ -456,6 +456,12 @@ pub struct GlowConfig {
     pub edge_effects: StateEffects,
     /// 各状态的全屏特效（"none"=该状态不放全屏 / "fog" / "scan" / "rain"）
     pub burst_effects: StateEffects,
+    /// 一次全屏特效「一轮」的秒数（1–10，默认 3）。旧版固定 3 秒一次，这里放开节奏；
+    /// 运行前由 [`sanitize`](Self::sanitize) 夹回范围。
+    pub burst_sec: u64,
+    /// 每次触发连续重播几轮（1–20，默认 1）。总时长 = 一轮秒数 × 轮数；
+    /// 雾散 / 扫描靠 CSS `animation-iteration-count` 得到 N 个起伏，矩阵雨按总时长连播。
+    pub burst_count: u32,
 }
 
 impl Default for GlowConfig {
@@ -477,6 +483,9 @@ impl Default for GlowConfig {
             // 若这里写死呼吸/雾散，老配置里的 comet/scan 就永远迁移不过来
             edge_effects: StateEffects::default(),
             burst_effects: StateEffects::default(),
+            // 3 秒 × 1 轮 = 旧版固定节奏，升级后观感逐像素不变
+            burst_sec: 3,
+            burst_count: 1,
         }
     }
 }
@@ -567,7 +576,20 @@ impl GlowConfig {
         g.fullscreen_effect = g.fullscreen_effect_kind().to_string();
         g.edge_effects = normalize_state_effects(&g.edge_effects, &g.effect, canon_edge_effect);
         g.burst_effects = normalize_state_effects(&g.burst_effects, &g.fullscreen_effect, canon_burst_effect);
+        g.burst_sec = g.burst_sec.clamp(1, 10);
+        g.burst_count = g.burst_count.clamp(1, 20);
         g
+    }
+
+    /// 单轮全屏特效时长（ms）。自带夹取，调用方无需先 [`sanitize`](Self::sanitize)。
+    pub fn burst_round_ms(&self) -> u32 {
+        (self.burst_sec.clamp(1, 10) * 1000) as u32
+    }
+
+    /// 一次触发的全屏特效总时长（ms）= 单轮 × 轮数。
+    /// 终态停留时长与特效窗口销毁定时都按它对齐，否则多轮还没播完窗口就淡出/被销毁。
+    pub fn burst_total_ms(&self) -> u64 {
+        u64::from(self.burst_round_ms()) * u64::from(self.burst_count.clamp(1, 20))
     }
 }
 
@@ -985,6 +1007,21 @@ system = false
         assert!(!cfg.glow.enabled);
         assert!(!cfg.glow.edge);
         assert!(cfg.glow.fullscreen);
+    }
+
+    #[test]
+    fn glow_burst_timing_defaults_and_clamps() {
+        // 缺键 = 旧版节奏：3 秒 × 1 轮
+        let g = GlowConfig::default();
+        assert_eq!((g.burst_sec, g.burst_count), (3, 1));
+        assert_eq!(g.burst_round_ms(), 3_000);
+        assert_eq!(g.burst_total_ms(), 3_000);
+        // 手改越界值：读运行时口径时夹回 1–10 秒 / 1–20 轮，总时长随之对齐
+        let g = GlowConfig { burst_sec: 99, burst_count: 0, ..Default::default() }.sanitize();
+        assert_eq!((g.burst_sec, g.burst_count), (10, 1));
+        assert_eq!(g.burst_total_ms(), 10_000);
+        let g = GlowConfig { burst_sec: 2, burst_count: 5, ..Default::default() };
+        assert_eq!(g.burst_total_ms(), 10_000, "2 秒 × 5 轮 = 10 秒");
     }
 
     #[test]

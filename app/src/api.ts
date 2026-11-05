@@ -370,6 +370,10 @@ export interface GlowConfig {
   edge_effects: StateEffects;
   /** 各状态的全屏特效（"none"=无 / "fog" / "scan" / "rain"） */
   burst_effects: StateEffects;
+  /** 全屏特效一轮秒数（1–10，默认 3） */
+  burst_sec: number;
+  /** 全屏特效重复轮数（1–20，默认 1）；总时长 = 秒数 × 轮数 */
+  burst_count: number;
 }
 
 /** 「屏幕光效」页「生效显示器」下拉的一项 */

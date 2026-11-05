@@ -688,8 +688,8 @@ pub async fn glow_preview(
         return Ok(());
     }
     let seq = glow::preview(&app, &state, target);
-    // 预览停留时长：跟「完成」一致，但不少于 3s，太短看不清
-    let hold = glow::GlowState::Completed.hold_ms().max(3_000);
+    // 预览停留时长：跟「完成」一致，且覆盖多轮全屏特效的总时长
+    let hold = glow::preview_hold_ms(&state);
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(hold)).await;
         glow::end_preview(&app, &state, seq);
@@ -728,7 +728,7 @@ pub async fn glow_preview_burst(
     }
     let state = state.inner().clone();
     let seq = glow::preview_burst(&app, &state, edge, burst);
-    let hold = glow::GlowState::Completed.hold_ms().max(3_000);
+    let hold = glow::preview_hold_ms(&state);
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(hold)).await;
         glow::end_preview(&app, &state, seq);

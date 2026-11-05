@@ -98,6 +98,18 @@ function commitPlays(key: (typeof SOUND_ROWS)[number], el: HTMLInputElement) {
   commitSound(key, { plays: clamped });
 }
 
+/**
+ * 全屏特效节奏：一轮秒数 1–10 / 重复轮数 1–20，夹回范围再即时落盘。
+ * 与「声音播放次数」同款数字框——手填越界值必须当场归位，否则界面撒谎。
+ */
+function commitBurstNum(key: "burst_sec" | "burst_count", el: HTMLInputElement) {
+  const max = key === "burst_sec" ? 10 : 20;
+  const n = Math.round(Number(el.value));
+  const v = Number.isFinite(n) ? Math.min(max, Math.max(1, n)) : 1;
+  el.value = String(v);
+  commitGlow(key, v);
+}
+
 async function load() {
   loadError.value = "";
   try {
@@ -401,6 +413,35 @@ onUnmounted(glowOffSafely);
                 <option v-for="e in BURST_EFFECTS" :key="e.id" :value="e.id">{{ e.label }}</option>
               </select>
             </div>
+            <div class="row">
+              <span class="hint field-label">一轮时长</span>
+              <div class="input-group input-tiny">
+                <input
+                  type="number"
+                  min="1"
+                  max="10"
+                  :value="config.glow.burst_sec"
+                  :disabled="!config.glow.fullscreen"
+                  @change="commitBurstNum('burst_sec', $event.target as HTMLInputElement)"
+                />
+                <span class="input-unit">秒</span>
+              </div>
+            </div>
+            <div class="row">
+              <span class="hint field-label">重复轮数</span>
+              <div class="input-group input-tiny">
+                <input
+                  type="number"
+                  min="1"
+                  max="20"
+                  :value="config.glow.burst_count"
+                  :disabled="!config.glow.fullscreen"
+                  @change="commitBurstNum('burst_count', $event.target as HTMLInputElement)"
+                />
+                <span class="input-unit">轮</span>
+              </div>
+            </div>
+            <span class="hint glow-tip">总时长 = 一轮秒数 × 轮数（默认 3 秒 × 1 轮）。只作用于每次触发的全屏特效；边缘灯带是常驻状态，不受轮数影响。</span>
           </div>
         </div>
       </div>
@@ -501,5 +542,7 @@ onUnmounted(glowOffSafely);
 .glow-rows .field-label { width: 52px; }
 /* 面板内的下拉用卡片底色：面板已是 panel-2，控件再同底就糊成一块（Fluent / macOS 通用做法） */
 .glow-panel select { background-color: var(--panel); }
+/* 节奏说明比状态名长，单独给行距；数字框沿用声音区那套 input-tiny（全局样式） */
+.glow-tip { line-height: 1.5; }
 :root[data-theme="light"] .glow-panel select { background-color: #fff; }
 </style>

@@ -44,8 +44,10 @@ export interface GlowPayload {
   fullscreen_effect: string;
   /** 本次颜色特效的触发序号（Rust 侧单调递增） */
   burst: number;
-  /** 一次全屏特效的时长（ms） */
+  /** 一次全屏特效**单轮**的时长（ms）= GlowConfig.burst_sec × 1000 */
   burst_ms: number;
+  /** 每次触发连续播放几轮（1–20）；总时长 = burst_ms × burst_count */
+  burst_count: number;
   /** 全屏特效的颜色，与边缘色解耦：多会话并行时边缘保持思考色，全屏按事件角色补放 */
   burst_color: string;
 }
@@ -128,15 +130,18 @@ function rgbTriplet(hex: string): string {
 }
 
 /**
- * 补放一次全屏特效。
+ * 补放一次全屏特效（可连播 N 轮）。
  *
  * 必须先摘 class 并强制回流：连续两次触发之间只改 class 的话，浏览器会认为
  * 动画名没变而不重启动画，第二次（甚至后面每一次）就都看不见了。
+ * 轮数靠 CSS animation-iteration-count：@keyframes 全是 0→100% 的百分比写法，
+ * 每轮自然回到起点，不需要为「多轮」另写关键帧。
  */
-function playBurst(ms: number) {
+function playBurst(ms: number, count: number) {
   // 矩阵雨画在 canvas 上，CSS 重放掐不掉它——任何新触发都先收掉上一场雨
   stopRain();
   burstEl.style.setProperty("--burst", `${ms}ms`);
+  burstEl.style.setProperty("--burst-count", String(count));
   burstEl.classList.remove("on");
   void burstEl.offsetWidth;
   burstEl.classList.add("on");
@@ -165,7 +170,7 @@ function stopRain() {
 }
 
 /**
- * 播一场矩阵雨（`ms` = payload.burst_ms，全部时序按它等比伸缩）。
+ * 播一场矩阵雨（`ms` = 单轮时长 × 轮数的**总时长**，全部时序按它等比伸缩）。
  *
  * 首尾都不做硬切、也不做整体淡出：
  * - 开局整屏是空的，各列在进场窗口内错开出生、**从顶部逐列落下**（级联进场）；
@@ -345,11 +350,13 @@ function render(p: GlowPayload) {
   const isNewTrigger = p.burst !== lastBurst;
   lastBurst = p.burst;
   if (p.fullscreen && isNewTrigger && p.state !== "idle") {
-    playBurst(p.burst_ms);
-    // 矩阵雨的绘制在 canvas 引擎里，.on 只负责亮层（逐列级联进场 / 逐列落底
-    // 收场由 playRain 自己编排，不靠 CSS 动画）
+    // 兜住旧后端 / 手改注入：缺省或越界按 1 轮算，绝不出现 0 轮（等于没放）
+    const count = Number.isFinite(p.burst_count) ? Math.min(20, Math.max(1, Math.round(p.burst_count))) : 1;
+    playBurst(p.burst_ms, count);
+    // 矩阵雨的绘制在 canvas 引擎里，.on 只负责亮层；多轮不重启 RAF，
+    // 而是播一场「单轮 × 轮数」那么长的雨（收尾包络只在总时长末尾出现）。
     if (p.fullscreen_effect === "rain") {
-      playRain(p.burst_ms, rgbTriplet(p.burst_color || p.color));
+      playRain(p.burst_ms * count, rgbTriplet(p.burst_color || p.color));
     }
   }
 
