@@ -93,6 +93,7 @@ struct MenuInit {
 pub fn open(app: &AppHandle, cursor: PhysicalPosition<f64>, icon_rect: tauri::Rect) {
     let app = app.clone();
     if let Err(e) = app.clone().run_on_main_thread(move || {
+        let _op = crate::watchdog::enter_op("tray_menu::open");
         let win = match ensure_window(&app) {
             Ok(w) => w,
             Err(e) => {

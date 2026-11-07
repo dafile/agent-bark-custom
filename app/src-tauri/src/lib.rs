@@ -6,6 +6,7 @@ mod glow;
 mod state;
 mod tray_menu;
 mod update;
+mod watchdog;
 mod widget;
 
 use bark_core::NormalizedEvent;
@@ -127,6 +128,10 @@ pub fn run() {
 
             app.manage(state.clone());
             app.manage(tx.clone());
+
+            // 主线程看门狗：卡死时记下「停在哪个操作」，必要时自动重启（见 watchdog 模块注释）。
+            // 放在 setup 的前段：后面建窗、对齐 hook、拉起托盘都可能卡住，越早开监控越好。
+            watchdog::spawn(app.handle().clone());
 
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(state::run_pipeline(rx, handle, state.clone()));

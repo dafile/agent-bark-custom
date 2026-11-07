@@ -203,6 +203,7 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
     let state = state.clone();
     // 建窗/销毁必须主线程（WebviewWindowBuilder 非线程安全，同 glow）
     if let Err(e) = app.clone().run_on_main_thread(move || {
+        let _op = crate::watchdog::enter_op("widget::sync");
         let exists = app.get_webview_window(WIDGET_LABEL).is_some();
         if !enabled {
             if exists {
@@ -284,6 +285,8 @@ fn has_saved_position(cfg: &WidgetConfig) -> bool {
 }
 
 fn create(app: &AppHandle, cfg: &WidgetConfig) -> tauri::Result<()> {
+    // 主线程操作标记：WebView2 建窗是最慢的一步（首次可能几秒），卡死时要点得出名字
+    let _op = crate::watchdog::enter_op("widget::create");
     // 记住的位置；没放置过则用主屏右上角
     let (px, py) = if has_saved_position(cfg) { (cfg.x, cfg.y) } else { default_position(app) };
     let (mx, my, mw, mh) = monitor_containing(app, px, py);

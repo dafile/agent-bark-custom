@@ -414,6 +414,7 @@ fn burst_only(app: &AppHandle, state: &Arc<AppState>, burst: GlowState) {
     let app = app.clone();
     let state = state.clone();
     if let Err(e) = app.clone().run_on_main_thread(move || {
+        let _op = crate::watchdog::enter_op("glow::burst_only");
         let cfg = read(&state.config).glow.sanitize();
         if !cfg.enabled || !cfg.fullscreen {
             return;
@@ -523,6 +524,7 @@ fn apply_inner(app: &AppHandle, state: &Arc<AppState>, next: GlowState, new_trig
     let app = app.clone();
     let state = state.clone();
     if let Err(e) = app.clone().run_on_main_thread(move || {
+        let _op = crate::watchdog::enter_op("glow::apply");
         // 真实事件 / 托盘重置 / 保存配置都会走到这里：预览到此结束。
         // 清掉会话之后，挂着的预览恢复定时器会因为序号对不上而自动作废。
         *lock(&state.glow_preview) = None;
@@ -592,7 +594,10 @@ pub fn reset(app: &AppHandle, state: &Arc<AppState>) {
     *lock(&state.glow_preview) = None;
     *lock(&state.glow) = GlowState::Idle;
     let app = app.clone();
-    let _ = app.clone().run_on_main_thread(move || destroy_all(&app));
+    let _ = app.clone().run_on_main_thread(move || {
+        let _op = crate::watchdog::enter_op("glow::reset");
+        destroy_all(&app);
+    });
 }
 
 /// 设置页预览：临时点亮一次（用户想先看看效果，不该被开关挡住）。
@@ -632,6 +637,7 @@ fn dispatch_preview(
     let app2 = app.clone();
     let state2 = state.clone();
     if let Err(e) = app.clone().run_on_main_thread(move || {
+        let _op = crate::watchdog::enter_op("glow::preview");
         let cfg = read(&state2.config).glow.sanitize();
         let seq = begin_preview(&state2, edge);
         let mut p = match burst {
@@ -753,7 +759,10 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
     let cfg = read(&state.config).glow.sanitize();
     if !cfg.enabled {
         let app = app.clone();
-        let _ = app.clone().run_on_main_thread(move || destroy_all(&app));
+        let _ = app.clone().run_on_main_thread(move || {
+            let _op = crate::watchdog::enter_op("glow::sync_off");
+            destroy_all(&app);
+        });
         *lock(&state.glow) = GlowState::Idle;
         return;
     }
@@ -766,6 +775,7 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
     // 窗口，与事件管道的 apply 交错时会把过期的 Idle 后发出去——前端熄灭而后端
     // 仍是 Running，之后的心跳全部命中 apply 的同态早退，光效整场无法自愈。
     if let Err(e) = app.clone().run_on_main_thread(move || {
+        let _op = crate::watchdog::enter_op("glow::sync");
         if !read(&state.config).glow.enabled {
             return;
         }
@@ -787,6 +797,7 @@ pub fn maintain(app: &AppHandle, state: &Arc<AppState>) {
     let app = app.clone();
     let state = state.clone();
     if let Err(e) = app.clone().run_on_main_thread(move || {
+        let _op = crate::watchdog::enter_op("glow::maintain");
         if !read(&state.config).glow.enabled {
             return;
         }
@@ -932,6 +943,7 @@ fn schedule_burst_destroy(app: &AppHandle, p: &GlowPayload) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         let _ = app.clone().run_on_main_thread(move || {
+            let _op = crate::watchdog::enter_op("glow::burst_destroy");
             if current_burst() == seq {
                 destroy_burst_windows(&app);
             }
@@ -1063,7 +1075,10 @@ pub fn keep_topmost(app: &AppHandle, state: &Arc<AppState>) {
         return;
     }
     let app = app.clone();
-    if let Err(e) = app.clone().run_on_main_thread(move || raise(&app)) {
+    if let Err(e) = app.clone().run_on_main_thread(move || {
+        let _op = crate::watchdog::enter_op("glow::raise");
+        raise(&app);
+    }) {
         tracing::warn!("流光置顶失败（主线程不可用？）: {e}");
     }
 }
