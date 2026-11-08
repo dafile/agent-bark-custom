@@ -374,6 +374,8 @@ export interface GlowConfig {
   burst_sec: number;
   /** 全屏特效重复轮数（1–20，默认 1）；总时长 = 秒数 × 轮数 */
   burst_count: number;
+  /** 周期维护覆盖窗（30s 对齐 / 5s 抢回置顶），默认关闭 */
+  auto_maintain: boolean;
 }
 
 /** 「屏幕光效」页「生效显示器」下拉的一项 */

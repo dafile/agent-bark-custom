@@ -165,6 +165,7 @@ fn ensure_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         .disable_drag_drop_handler()
         .inner_size(MENU_W, MENU_H)
         .initialization_script(format!("window.__MENU_INIT__={init};"))
+        .on_navigation(crate::webview_guard::url_allowed)
         .build()
 }
 

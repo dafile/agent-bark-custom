@@ -304,6 +304,21 @@ onUnmounted(glowOffSafely);
 
       <!-- 生效显示器：小节标题右边直接跟下拉框和重新检测，一行排完；
            标题占固定 96px 标签列，与下方各行控件同列对齐 -->
+      <!-- 周期维护：默认关。开着时 30s 巡检对齐 / 5s 抢回置顶会把手动关掉或
+           取消置顶的覆盖窗恢复回来；关掉后这些后台动作全部停掉。 -->
+      <div class="row mt-12">
+        <span class="section-label field-label">周期维护</span>
+        <label class="switch">
+          <input
+            type="checkbox"
+            :checked="config.glow.auto_maintain"
+            @change="commitGlow('auto_maintain', ($event.target as HTMLInputElement).checked)"
+          />
+          <span class="track"></span>
+        </label>
+        <span class="hint">显示器插拔时自动对齐、周期性保持置顶；关闭后不再自动恢复窗口</span>
+      </div>
+
       <div class="row mt-12">
         <span class="section-label field-label">生效显示器</span>
         <select

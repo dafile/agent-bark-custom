@@ -462,6 +462,11 @@ pub struct GlowConfig {
     /// 每次触发连续重播几轮（1–20，默认 1）。总时长 = 一轮秒数 × 轮数；
     /// 雾散 / 扫描靠 CSS `animation-iteration-count` 得到 N 个起伏，矩阵雨按总时长连播。
     pub burst_count: u32,
+    /// 周期维护覆盖窗：每 30s 对齐显示器布局、每 5s 抢回置顶、点亮时压回任务栏。
+    ///
+    /// 默认关闭：这些后台动作会在用户手动关掉/取消置顶覆盖窗之后把它恢复回来。
+    /// 需要显示器热插拔自愈或任务栏遮挡修复时再显式打开。
+    pub auto_maintain: bool,
 }
 
 impl Default for GlowConfig {
@@ -486,6 +491,7 @@ impl Default for GlowConfig {
             // 3 秒 × 1 轮 = 旧版固定节奏，升级后观感逐像素不变
             burst_sec: 3,
             burst_count: 1,
+            auto_maintain: false,
         }
     }
 }

@@ -791,7 +791,9 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
 /// 无变化时只是枚举一遍显示器，开销可忽略；不 emit（状态没变，避免重放全屏特效）。
 pub fn maintain(app: &AppHandle, state: &Arc<AppState>) {
     let cfg = read(&state.config).glow.sanitize();
-    if !cfg.enabled {
+    if !cfg.enabled || !cfg.auto_maintain {
+        // 30s 巡检对齐默认关闭：它会在用户手动关掉/取消置顶覆盖窗后把窗口重建回来。
+        // 需要显示器热插拔自愈时在「屏幕光效」页显式打开「周期维护」。
         return;
     }
     let app = app.clone();
@@ -820,7 +822,7 @@ fn push_or_create(app: &AppHandle, cfg: &GlowConfig, p: &GlowPayload) {
         } else {
             create_all(app, cfg, p, true);
         }
-    } else if p.state != GlowState::Idle {
+    } else if p.state != GlowState::Idle && cfg.auto_maintain {
         // 窗口已存在且这次不是「收起光效」：此刻任务栏可能已经重新升到我们上面
         // （屏幕底部那条会被它整条盖住），趁这次点亮压回去。新窗口不必——刚建的
         // 置顶窗本来就在最上层；Idle 也不必——整层透明，抢层级没有收益
@@ -1070,6 +1072,10 @@ fn raise(app: &AppHandle) {
 ///
 /// 调用方是 `lib.rs` 的 5s 定时器（任务栏随时可能重新升上来，周期要够短才不被察觉）。
 pub fn keep_topmost(app: &AppHandle, state: &Arc<AppState>) {
+    // 周期性抢回置顶默认关闭：用户取消置顶后不应被 5s 定时器反复恢复。
+    if !read(&state.config).glow.auto_maintain {
+        return;
+    }
     let cur = *lock(&state.glow);
     if cur == GlowState::Idle || cur.is_terminal() {
         return;
@@ -1256,9 +1262,14 @@ fn create(
         .resizable(false)
         .minimizable(false)
         .maximizable(false)
-        .closable(false)
+        // 可关闭：WM_CLOSE 能真的收掉这层置顶覆盖窗（内部重建走 destroy()，
+        // 不触发 CloseRequested，不受影响）。
+        .closable(true)
         .skip_taskbar(true)
         .always_on_top(true)
+        // 首帧守卫：初始隐藏，URL 校验通过才由全局 on_page_load 放行显示。
+        // 若误用 devUrl（localhost:5173 无监听），错误页永远不会铺满屏幕。
+        .visible(false)
         // 切虚拟桌面 / 全屏应用时仍然可见（macOS 起效，Windows 无害）
         .visible_on_all_workspaces(true)
         // 不可聚焦：绝不能把焦点从用户的编辑器里抢走
@@ -1267,6 +1278,7 @@ fn create(
         .position(x, y)
         .inner_size(w, h)
         .initialization_script(format!("window.__GLOW_INIT__={init_json};{init_flag}"))
+        .on_navigation(crate::webview_guard::url_allowed)
         .on_page_load(move |_, event| {
             if !matches!(event.event(), tauri::webview::PageLoadEvent::Finished) {
                 return;

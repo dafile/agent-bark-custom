@@ -7,6 +7,7 @@ mod state;
 mod tray_menu;
 mod update;
 mod watchdog;
+mod webview_guard;
 mod widget;
 
 use bark_core::NormalizedEvent;
@@ -58,6 +59,8 @@ pub fn run() {
             update::check_update,
             update::open_release_page,
         ])
+        // 首帧/导航守卫：必须在任何窗口（含运行时动态创建的 glow/widget）加载前挂上。
+        .on_page_load(|webview, payload| webview_guard::on_page_load(webview, payload))
         .on_window_event(|window, event| match event {
             // 关闭窗口 → 隐藏到托盘，退出走托盘菜单。
             // 只拦主窗口：流光覆盖窗没有关闭按钮，但被系统/其它途径关闭时应真的关掉，

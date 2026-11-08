@@ -313,6 +313,8 @@ fn create(app: &AppHandle, cfg: &WidgetConfig) -> tauri::Result<()> {
         .closable(false)
         .skip_taskbar(true)
         .always_on_top(true)
+        // 首帧守卫：初始隐藏，URL 校验通过才显示（避免 devUrl 错误页）。
+        .visible(false)
         .visible_on_all_workspaces(true)
         // 不可聚焦：悬停/点击都不把焦点从用户的编辑器里抢走（鼠标事件照常）
         .focusable(false)
@@ -320,6 +322,7 @@ fn create(app: &AppHandle, cfg: &WidgetConfig) -> tauri::Result<()> {
         .position(x, y)
         .inner_size(CARD_W, IDLE_H)
         .initialization_script(format!("window.__WIDGET_INIT__={init};"))
+        .on_navigation(crate::webview_guard::url_allowed)
         .build()?;
     tracing::info!("悬浮窗已创建（x={x}, y={y}, pinned={}）", cfg.pinned);
     Ok(())
