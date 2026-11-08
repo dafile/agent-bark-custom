@@ -427,6 +427,12 @@ fn burst_only(app: &AppHandle, state: &Arc<AppState>, burst: GlowState) {
         if !cfg.enabled || !cfg.fullscreen {
             return;
         }
+        // 事件角色那一行选了「无」：这次补放整个不该发生，连触发序号都不推进。
+        // 否则会 emit 一个 fullscreen=false 的新序号，前端将把它当成一次新触发
+        // 收掉正在播的特效（见 glow.ts render 里不放特效时的残留清理）。
+        if cfg.burst_effect_for(burst.config_key()).is_none() {
+            return;
+        }
         if edge_labels(&app).is_empty() {
             return;
         }
@@ -1838,6 +1844,30 @@ mod tests {
         assert!(!p.edge);
         assert!(!p.fullscreen, "失败行选「无」时全屏也不放");
         assert_eq!(p.burst_color, GlowState::Failed.color());
+    }
+
+    /// 「思考」两行都选「无」时，发起会话（Running）不该亮边缘也不该放全屏：
+    /// 后端必须把两个通道都下发 false，前端才不会把上一场终态残留的
+    /// #burst.on 配着新的 data-effect 重放成一次整屏雾散（见 glow.ts render）。
+    #[test]
+    fn thinking_none_gates_both_channels_on_session_start() {
+        use bark_core::StateEffects;
+        let cfg = GlowConfig {
+            edge_effects: StateEffects { thinking: "none".into(), ..Default::default() },
+            burst_effects: StateEffects { thinking: "none".into(), ..Default::default() },
+            ..Default::default()
+        }
+        .sanitize();
+        // 总开关保持默认开着：门控必须落在「每状态那一行」，不是总开关
+        assert!(cfg.edge && cfg.fullscreen, "总开关默认开着，靠每状态行关掉");
+        let p = payload(&cfg, GlowState::Running);
+        assert!(!p.edge, "思考行边缘选无 → 灯带不亮");
+        assert!(!p.fullscreen, "思考行全屏选无 → 发起会话不放全屏特效");
+        // 双通道补放路径按「触发角色」那一行门控，边缘角色不参与判断
+        let p = payload_with_burst(&cfg, GlowState::Waiting, GlowState::Completed);
+        assert!(p.fullscreen, "完成行不是无 → 补放照常");
+        let p = payload_with_burst(&cfg, GlowState::Waiting, GlowState::Running);
+        assert!(!p.fullscreen, "触发角色是思考（无）时不放全屏");
     }
 
     #[test]

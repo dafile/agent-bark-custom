@@ -341,15 +341,16 @@ function render(p: GlowPayload) {
   root.dataset.sides = p.sides;
   // 线宽的参考口径依赖刚写好的 data-sides（见 applyWidth 注释），必须在它之后调用
   applyWidth(p);
-  // 全屏特效类型：标记到 burst 元素上，CSS 按 data-effect 分派
-  // （fog=雾散 / scan=HUD 扫描 / rain=矩阵雨走 canvas，见 playRain）
-  burstEl.dataset.effect = p.fullscreen_effect;
-
   // 全屏特效只在**新的一次触发**时放：状态没变的重发（终态重发、窗口重建后的
   // 对齐推送）不该让整屏再闪一遍。
   const isNewTrigger = p.burst !== lastBurst;
   lastBurst = p.burst;
   if (p.fullscreen && isNewTrigger && p.state !== "idle") {
+    // 类型标记到 #burst 的 data-effect 上，CSS 按它分派
+    // （fog=雾散 / scan=HUD 扫描 / rain=矩阵雨走 canvas，见 playRain）。
+    // 只在真要放特效时才改：残留的 .on 一旦配上新的 data-effect，会立刻命中
+    // 新规则把整屏动画从头重放（见下面收残留的注释）。
+    burstEl.dataset.effect = p.fullscreen_effect;
     // 兜住旧后端 / 手改注入：缺省或越界按 1 轮算，绝不出现 0 轮（等于没放）
     const count = Number.isFinite(p.burst_count) ? Math.min(20, Math.max(1, Math.round(p.burst_count))) : 1;
     playBurst(p.burst_ms, count);
@@ -358,10 +359,19 @@ function render(p: GlowPayload) {
     if (p.fullscreen_effect === "rain") {
       playRain(p.burst_ms * count, rgbTriplet(p.burst_color || p.color));
     }
+  } else if (!p.fullscreen) {
+    // 这一帧不放全屏特效：连上一场的残留一起收掉。
+    // 终态的 hideTimer 只摘 #glow.on，#burst.on 会一直挂着；旧实现下等下一帧
+    // 把 data-effect 改成新值，挂着的 .on 就命中新规则重放一次整屏动画——
+    // 表现正是「思考那一行选了无、边缘也关了，发起会话却闪一下全屏雾散」。
+    burstEl.classList.remove("on");
+    stopRain();
   }
 
   window.clearTimeout(hideTimer);
-  if (p.state === "idle") {
+  // 空闲，或边缘 / 全屏两个通道都不亮（例如「思考」两行都选无）：整个覆盖层
+  // 收起，不留一个挂着 .on 的空壳，也不给下一帧留任何可重放的残留。
+  if (p.state === "idle" || (!p.edge && !p.fullscreen)) {
     root.classList.remove("on");
     burstEl.classList.remove("on");
     stopRain();
