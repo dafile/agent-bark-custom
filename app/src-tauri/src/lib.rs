@@ -69,6 +69,10 @@ pub fn run() {
                 if window.label() == "main" {
                     let _ = window.hide();
                     api.prevent_close();
+                } else if crate::glow::on_edge_window_closed(window.label()) {
+                    // 用户关掉灯带窗：后续真实事件、保存配置、巡检都不许再把它建回来。
+                    // 重新启用必须走「设置页改流光配置」或「点预览」这样的显式动作。
+                    tracing::info!(label = %window.label(), "流光覆盖窗已由用户关闭，暂停自动重建");
                 }
             }
             // 托盘菜单是自绘小窗：失焦即收（点窗口外任何地方、切到别的应用都会触发），

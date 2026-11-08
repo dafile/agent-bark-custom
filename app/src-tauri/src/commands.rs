@@ -464,6 +464,9 @@ pub async fn save_config(
         // 落盘会覆盖用户真正的 token 与全部设置。这里直接拒绝写入，
         // 让用户先修复文件（AgentsPage 已提示「修复文件后重启应用」）。
         ensure_config_writable(&state)?;
+        // apply(self) 会消费 patch：先在闭包作用域里记下这次是否显式改了流光段。
+        // 用户手动关掉覆盖窗后，只有这段配置真的被提交才允许重新启用流光窗口。
+        let glow_changed = config.glow.is_some();
 
         // 与接入开关、悬浮窗位置等写盘串行，锁在副作用之前释放。
         {
@@ -479,8 +482,10 @@ pub async fn save_config(
         let _ = crate::state::sync_watchers(tx, &state);
         // 判死时长可能变了（session.stale_after_sec）：下一次事件 / 巡检按新口径淘汰
         crate::state::apply_stale_config(&crate::state::read(&state.config));
-        // 流光开关 / 显示器范围 / 宽度等可能变了：重建或回收覆盖窗口
-        glow::sync(&app, &state);
+        // 流光开关 / 显示器范围 / 宽度等可能变了：重建或回收覆盖窗口。
+        // 用户手动关掉覆盖窗后，只有「这次保存确实包含 glow 段」才算显式重新启用；
+        // 改悬浮窗字体 / 通知渠道等其它分区不得把它悄悄复活。
+        glow::sync(&app, &state, glow_changed);
         // 悬浮窗开关可能变了：创建 / 销毁窗口
         crate::widget::sync(&app, &state);
         Ok(())

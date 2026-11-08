@@ -316,7 +316,7 @@ onUnmounted(glowOffSafely);
           />
           <span class="track"></span>
         </label>
-        <span class="hint">显示器插拔时自动对齐、周期性保持置顶；关闭后不再自动恢复窗口</span>
+        <span class="hint">显示器插拔时自动对齐、周期性保持置顶；关掉覆盖窗后必须改本页流光设置或点预览才会恢复</span>
       </div>
 
       <div class="row mt-12">

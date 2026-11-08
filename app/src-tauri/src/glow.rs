@@ -110,6 +110,14 @@ static PREVIEW_SEQ: AtomicU64 = AtomicU64::new(0);
 /// 只在主线程读写（align / create_all 都在主线程），原子量只为免锁。
 static BUILT_TOP_ONLY: AtomicBool = AtomicBool::new(false);
 
+/// 用户手动关掉流光覆盖窗后的「不许自动重建」标志。
+///
+/// 灯带窗是懒创建的：真实事件状态跃迁（[push_or_create]）与保存设置（[sync] →
+/// [align]）都会在窗口缺失时补建。用户发 WM_CLOSE 明确表达了「这层覆盖窗不要了」，
+/// 此后这两条路径必须尊重，否则一有新事件又铺满全屏——正是全屏错误页那次难以
+/// 关掉的同一类体验问题。只由显式动作清除：改流光设置、点预览、或关掉再打开总开关。
+static EDGE_USER_CLOSED: AtomicBool = AtomicBool::new(false);
+
 /// 最近一次下发给窗口的特效序号。
 ///
 /// `emit` 是所有 payload 的必经漏斗，靠它识别「这次推送是不是新的一次颜色特效」
@@ -591,6 +599,7 @@ fn apply_action(cur: GlowState, next: GlowState, enabled: bool) -> ApplyAction {
 /// 会话表条目也要等 10 分钟僵死判定才消失），或任何残留的覆盖层。
 /// 下一次事件到来时按正常逻辑重新点亮。
 pub fn reset(app: &AppHandle, state: &Arc<AppState>) {
+    // 托盘「重置流光」是显式的驱散动作，不是重新启用：抑制标志保持不动。
     *lock(&state.glow_preview) = None;
     *lock(&state.glow) = GlowState::Idle;
     let app = app.clone();
@@ -638,6 +647,8 @@ fn dispatch_preview(
     let state2 = state.clone();
     if let Err(e) = app.clone().run_on_main_thread(move || {
         let _op = crate::watchdog::enter_op("glow::preview");
+        // 用户主动点预览 = 明确想再看光效，解除关闭抑制。
+        allow_edge_windows();
         let cfg = read(&state2.config).glow.sanitize();
         let seq = begin_preview(&state2, edge);
         let mut p = match burst {
@@ -753,7 +764,13 @@ pub fn current(state: &Arc<AppState>) -> GlowState {
 
 /// 重新对齐窗口集合与配置（保存设置后调用）：
 /// 关闭开关 → 销毁；开启 → 按当前显示器布局重建/校正位置尺寸。
-pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
+pub fn sync(app: &AppHandle, state: &Arc<AppState>, explicit_glow_change: bool) {
+    // 只有用户显式改了流光设置（含关掉再打开总开关）才解除关闭抑制。
+    // save_config 是所有设置页共用的入口，改悬浮窗字体等其它分区时
+    // glow_changed=false，必须尊重「用户已关掉覆盖窗」。
+    if explicit_glow_change {
+        allow_edge_windows();
+    }
     // 保存配置 = 用户在界面上按了「保存」，进行中的预览到此结束（关了开关就更该结束）
     *lock(&state.glow_preview) = None;
     let cfg = read(&state.config).glow.sanitize();
@@ -776,6 +793,9 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
     // 仍是 Running，之后的心跳全部命中 apply 的同态早退，光效整场无法自愈。
     if let Err(e) = app.clone().run_on_main_thread(move || {
         let _op = crate::watchdog::enter_op("glow::sync");
+        if edge_windows_suppressed() {
+            return;
+        }
         if !read(&state.config).glow.enabled {
             return;
         }
@@ -812,6 +832,11 @@ pub fn maintain(app: &AppHandle, state: &Arc<AppState>) {
 
 /// 建窗口（如果需要）+ 推事件。**仅主线程调用**（payload 已在主线程构造）。
 fn push_or_create(app: &AppHandle, cfg: &GlowConfig, p: &GlowPayload) {
+    if edge_windows_suppressed() {
+        // 用户关掉过覆盖窗：状态机照常推进（托盘/悬浮窗等不依赖窗口），
+        // 但不再为一次颜色触发把全屏透明层建回来。
+        return;
+    }
     if edge_labels(app).is_empty() {
         // 懒创建：这一次建窗**是**某次颜色触发的产物，注入的初始态允许放雾散。
         // 顶部模式注入 edge_view：条带窗口不背特效通道——raw p 的 fullscreen
@@ -843,6 +868,10 @@ fn push_or_create(app: &AppHandle, cfg: &GlowConfig, p: &GlowPayload) {
 /// 特效窗口**按需创建、播完即毁**（见 [`ensure_burst_windows`]）：全屏矩形只在
 /// 特效的几秒里存在，平时屏幕上只有顶部条带——「防全屏误判」的收益不受影响。
 fn emit(app: &AppHandle, cfg: &GlowConfig, p: &GlowPayload) {
+    if edge_windows_suppressed() {
+        // 用户关掉覆盖窗后，真实事件也不许借顶部模式的特效通道再铺一层全屏窗。
+        return;
+    }
     remember_payload(p);
     let is_new_trigger = p.burst != LAST_EMITTED_BURST.swap(p.burst, Ordering::Relaxed);
     let top_mode = p.sides == "top";
@@ -955,6 +984,29 @@ fn schedule_burst_destroy(app: &AppHandle, p: &GlowPayload) {
 
 /// 边缘（灯带）窗口 label：`glow-{数字}`。特效窗口（`glow-burst-*`）虽以
 /// `glow-` 开头，但后缀不是纯数字，不会混进来。
+/// 全局窗口事件钩子调用：只把「glow-{数字}」灯带窗的关闭算作用户主动关闭。
+///
+/// 返回 true 表示这个 label 命中（调用方据此记日志）。顶部模式的临时特效窗
+/// `glow-burst-*` 虽不触发 CloseRequested，抑制期间同样不再创建；
+/// 内部重建全部用 [`destroy_edge_windows`] 的 `destroy()`，不会误置标志。
+pub fn on_edge_window_closed(label: &str) -> bool {
+    if edge_index(label).is_none() {
+        return false;
+    }
+    EDGE_USER_CLOSED.store(true, Ordering::Relaxed);
+    true
+}
+
+/// 用户手动关闭后是否暂停一切自动建窗（主线程与事件线程都可能读，故用原子量）。
+fn edge_windows_suppressed() -> bool {
+    EDGE_USER_CLOSED.load(Ordering::Relaxed)
+}
+
+/// 显式重新启用：保存流光设置（ConfigPatch.glow）/ 点预览时清标志。
+fn allow_edge_windows() {
+    EDGE_USER_CLOSED.store(false, Ordering::Relaxed);
+}
+
 fn edge_labels(app: &AppHandle) -> Vec<String> {
     app.webview_windows()
         .keys()
@@ -1172,6 +1224,10 @@ fn align(app: &AppHandle, cfg: &GlowConfig, init: &GlowPayload) {
         l.trim_start_matches(GLOW_PREFIX).parse::<usize>().unwrap_or(usize::MAX)
     });
     let top_only = cfg.edge_sides() == "top";
+    if edge_windows_suppressed() {
+        // sync/maintain 的对齐同样不许补建；残留的特效窗口按原定时逻辑回收。
+        return;
+    }
     if existing.len() != rects.len() || BUILT_TOP_ONLY.load(Ordering::Relaxed) != top_only {
         destroy_all(app);
         // 重建不是一次颜色触发：快照照常显示（还在跑的会话必须看得见），
@@ -1534,6 +1590,19 @@ pub(crate) fn scale_or_one(s: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_close_suppression_only_matches_edge_windows() {
+        EDGE_USER_CLOSED.store(false, Ordering::Relaxed);
+        assert!(!edge_windows_suppressed());
+        assert!(!on_edge_window_closed("main"));
+        assert!(!on_edge_window_closed("glow-burst-0"));
+        assert!(!edge_windows_suppressed());
+        assert!(on_edge_window_closed("glow-0"));
+        assert!(edge_windows_suppressed());
+        allow_edge_windows();
+        assert!(!edge_windows_suppressed());
+    }
 
     /// 锁配色：四个角色 ↔ 四个色值。
     ///
