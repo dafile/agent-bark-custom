@@ -77,6 +77,26 @@ pub fn activate(agent_id: &str) -> Result<(), String> {
     imp::activate(label, exes)
 }
 
+/// 这个 agent 的可执行文件此刻还有进程在跑吗。
+///
+/// 与 [`activate`] 的分工：那里的窗口扫描回答「能不能把它的窗口提到前台」，
+/// 这里只回答「它还开着吗」——**不需要窗口**，命令行版（codex.exe 跑在终端里）也算活着。
+///
+/// 用途是给心跳判死补一条硬证据：关掉应用时 agent 不会发终态事件，过去只能等 10 分钟
+/// 心跳超时，这段时间里悬浮窗那一行还在涨时、状态灯还亮着，点图标却回「没启动」。
+/// 进程消失比心跳超时早得多，也更可信。
+///
+/// `None` = 这张表里没给它登记 exe 名单（gemini-cli / qwen-code 之类），无从判定，
+/// 调用方必须当作「不知道」，不能据此判死。
+pub fn agent_process_running(agent_id: &str) -> Option<bool> {
+    let exes: &[&str] = AGENT_EXES
+        .iter()
+        .find(|(id, _)| *id == agent_id)
+        .map(|(_, exes)| *exes)
+        .filter(|exes| !exes.is_empty())?;
+    imp::any_process(exes)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::collections::HashMap;
@@ -132,6 +152,9 @@ mod imp {
         fn QueryFullProcessImageNameW(process: Handle, flags: u32, buf: *mut u16, size: *mut u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
         fn GetCurrentThreadId() -> u32;
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+        fn Process32FirstW(snap: Handle, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snap: Handle, entry: *mut ProcessEntry32W) -> i32;
     }
 
     /// 进程 pid → 可执行文件名（小写，不含目录）。拿不到（已退出 / 权限不够）就是 None。
@@ -151,6 +174,62 @@ mod imp {
             let path = String::from_utf16_lossy(&buf[..size as usize]);
             // 手动按两种分隔符切：rsplit(['\\', '/']) 要较新的 Pattern 实现
             path.rsplit(|c| c == '\\' || c == '/').next().map(|s| s.to_ascii_lowercase())
+        }
+    }
+
+    /// TH32CS_SNAPPROCESS：进程快照只看进程，不带线程/模块
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const MAX_PATH_W: usize = 260;
+
+    /// PROCESSENTRY32W（与 windows-sys 的定义逐字段对齐）。
+    /// 自己写而不是引 windows crate：这里只要 exe 名，不值得多一个依赖。
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; MAX_PATH_W],
+    }
+
+    /// 有没有任何一个 exe（小写、不带目录）此刻正跑着。
+    ///
+    /// 只看进程、不看窗口：这里回答的是「这个应用还开着吗」，不是「能不能把它的窗口提上来」。
+    /// 快照拿不到时返回 None（按「不知道」处理，绝不据此判死）。
+    pub fn any_process(exes: &[&str]) -> Option<bool> {
+        if exes.is_empty() {
+            return None;
+        }
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            // INVALID_HANDLE_VALUE (-1) 也算拿不到
+            if snap == 0 || snap == -1 {
+                return None;
+            }
+            let mut entry = std::mem::zeroed::<ProcessEntry32W>();
+            entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+            let mut hit = false;
+            let mut ok = Process32FirstW(snap, &mut entry);
+            while ok != 0 {
+                let name: String = {
+                    let raw = &entry.sz_exe_file;
+                    let end = raw.iter().position(|c| *c == 0).unwrap_or(raw.len());
+                    String::from_utf16_lossy(&raw[..end]).to_ascii_lowercase()
+                };
+                if !name.is_empty() && exes.contains(&name.as_str()) {
+                    hit = true;
+                    break;
+                }
+                entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+                ok = Process32NextW(snap, &mut entry);
+            }
+            CloseHandle(snap);
+            Some(hit)
         }
     }
 
@@ -326,6 +405,11 @@ mod imp {
 mod imp {
     pub fn activate(label: &'static str, _exes: &'static [&'static str]) -> Result<(), String> {
         Err(format!("{label}：切窗口只在 Windows 上可用"))
+    }
+
+    /// 非 Windows 没有进程快照可看：一律「不知道」，调用方不会据此判死。
+    pub fn any_process(_exes: &[&str]) -> Option<bool> {
+        None
     }
 }
 

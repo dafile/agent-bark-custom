@@ -1204,8 +1204,9 @@ pub fn sessions_for_ui(state: &AppState) -> Vec<SessionStatus> {
     out
 }
 
-/// 巡检的纯逻辑：淘汰僵死条目并给出新快照。
+/// 巡检的纯逻辑：淘汰僵死条目并给出新快照（仅单测用，生产路径见 [`sweep_with_probe`]）。
 /// 返回 `(是否变化, 是否有运行中的会话被判死, 新快照)`（无变化时快照为空）。
+#[cfg(test)]
 fn prune_and_snapshot(
     sessions: &mut HashMap<String, SessionStatus>,
     now_ms: i64,
@@ -1222,10 +1223,65 @@ fn prune_and_snapshot(
 /// 也没有任何「会话结束」类事件）——于是流光永远停在思考色（用户实测复现），状态表条目也只在
 /// 15s 轮询的快照过滤里「看不见」，并没有真正被清掉。这里让判死自己发生：
 /// 清表 + 推前端快照 + 该转失败色的转失败色、该收回的收回。
+/// 进程消失判死的静默门槛。
+///
+/// 与 `quiet_after_sec`（默认 120s）同量级：长思考 / 长工具期间 hook 会静默，但进程还在，
+/// 这条路径不会碰它们；刚被关掉又马上重开的应用也还有 2 分钟缓冲。
+const PROCESS_GONE_AFTER_MS: i64 = 120_000;
+
+/// 应用已经关掉、却还挂在状态表里的会话：直接摘掉，不等心跳超时。
+///
+/// **为什么需要这一层**：关掉应用（点 × / 任务管理器结束 / Store 版被系统回收）时
+/// agent 不会发终态事件，过去只能等 [`STALE_AFTER_MS`]（10 分钟）心跳超时。这十分钟里
+/// 悬浮窗那一行还在涨时、状态灯还亮着，点图标却回「Codex 没启动」——两边说的不是一回事
+/// （实测 Store 版 Codex 15:16 就退出了，行到 15:27 才被心跳判死）。进程还在不在是硬证据，
+/// 而且比心跳早得多。
+///
+/// 三条克制：
+/// - 只摘「运行中」相位（Thinking / ToolRunning）；等待输入、等待确认的会话不动。
+/// - 只摘静默已超 [`PROCESS_GONE_AFTER_MS`] 的，避免应用重启的瞬间被误摘。
+/// - `probe` 回 `None`（没登记 exe 名单 / 拿不到进程快照）一律不摘。
+///
+/// 返回是否摘掉了条目。
+fn prune_gone_apps<F: Fn(&str) -> Option<bool>>(
+    sessions: &mut HashMap<String, SessionStatus>,
+    now_ms: i64,
+    probe: &F,
+) -> bool {
+    let mut dropped: Vec<String> = Vec::new();
+    sessions.retain(|key, s| {
+        let running = matches!(s.phase, SessionPhase::Thinking | SessionPhase::ToolRunning);
+        if !running || now_ms.saturating_sub(s.last_activity) < PROCESS_GONE_AFTER_MS {
+            return true;
+        }
+        if probe(&s.agent) == Some(false) {
+            dropped.push(key.clone());
+            return false;
+        }
+        true
+    });
+    if !dropped.is_empty() {
+        // 留在日志里：用户下次问「这行怎么突然没了」时，能直接对上时间与原因
+        tracing::info!("应用已退出，提前摘除静默会话：{}", dropped.join("，"));
+    }
+    !dropped.is_empty()
+}
+
 pub fn sweep_stale_sessions(state: &Arc<AppState>, app: &AppHandle) {
+    sweep_with_probe(state, app, crate::activate::agent_process_running);
+}
+
+/// 巡检主体（`probe` 可注入，便于单测）。
+fn sweep_with_probe(state: &Arc<AppState>, app: &AppHandle, probe: impl Fn(&str) -> Option<bool>) {
+    let now_ms = bark_core::now_millis();
     let (changed, running_lost, snapshot) = {
         let mut sessions = lock(&state.active_sessions);
-        prune_and_snapshot(&mut sessions, bark_core::now_millis())
+        // 先摘「应用已经关了」的：它们不算意外终止，不该闪失败色、也不该响失败音
+        let gone = prune_gone_apps(&mut sessions, now_ms, &probe);
+        let r = prune_stale(&mut sessions, now_ms);
+        let changed = gone || r.changed;
+        let snapshot = if changed { sessions_snapshot(&sessions, now_ms) } else { Vec::new() };
+        (changed, r.running_lost, snapshot)
     };
     if !changed {
         return;
@@ -2643,6 +2699,56 @@ mod tests {
         assert!(running_lost, "运行中的会话判死 = 意外终止（流光转失败色）");
         assert!(snapshot.is_empty(), "快照里不该再有僵死条目");
         assert!(sessions.is_empty(), "状态表本身也要清掉，不能只靠快照过滤");
+    }
+
+    #[test]
+    fn app_gone_prunes_silent_running_session_early() {
+        // 用户实测（Store 版 Codex 15:16 退出、行到 15:27 才消失）：关掉应用不会发终态事件，
+        // 过去只能等 10 分钟心跳超时；这期间悬浮窗那行还在走秒，点图标却回「没启动」。
+        let (mut sessions, _finished) = table();
+        let mut e = ev(EventKind::Activity, 1000, Some("Bash"), "");
+        e.agent = "codex".to_string();
+        e.session_id = "s2".to_string();
+        sessions.insert("codex|s2".to_string(), new_session(&e, SessionPhase::ToolRunning));
+        let mut other = ev(EventKind::Activity, 1000, Some("Bash"), "");
+        other.session_id = "s3".to_string();
+        sessions.insert("trae-code|s3".to_string(), new_session(&other, SessionPhase::ToolRunning));
+        // 只有 codex 的进程不在，别的 agent 照常在跑
+        let probe = |agent: &str| if agent == "codex" { Some(false) } else { Some(true) };
+
+        // 静默还不够久：不摘（应用可能正在重启）
+        assert!(!prune_gone_apps(&mut sessions, 1000 + 30_000, &probe));
+        assert_eq!(sessions.len(), 2);
+
+        // 静默够久 + 进程确实不在 → 摘掉，且不连坐别的会话
+        assert!(prune_gone_apps(&mut sessions, 1000 + PROCESS_GONE_AFTER_MS, &probe));
+        assert!(!sessions.contains_key("codex|s2"));
+        assert!(sessions.contains_key("trae-code|s3"));
+    }
+
+    #[test]
+    fn app_gone_keeps_session_when_probe_is_unsure_or_alive() {
+        let (mut sessions, _finished) = table();
+        let mut e = ev(EventKind::Activity, 1000, Some("Bash"), "");
+        e.agent = "codex".to_string();
+        sessions.insert("codex|s1".to_string(), new_session(&e, SessionPhase::Thinking));
+        let later = 1000 + 10 * PROCESS_GONE_AFTER_MS;
+        // 进程还在（长思考 / 长工具期间 hook 静默）：静默再久也不动
+        assert!(!prune_gone_apps(&mut sessions, later, &|_| Some(true)));
+        // 没登记 exe 名单 / 拿不到进程快照：不知道就不判死
+        assert!(!prune_gone_apps(&mut sessions, later, &|_| None));
+        assert_eq!(sessions.len(), 1);
+    }
+
+    #[test]
+    fn app_gone_leaves_waiting_session_alone() {
+        // 等待输入/确认的会话即使进程没了也不在这层摘：它可能是 agent 侧的终端壳退出了，
+        // 但回合本身没结束，交给心跳超时兜底，别把「等你」这件事从屏幕上抹掉
+        let (mut sessions, _finished) = table();
+        let e = ev(EventKind::PermissionRequired, 1000, None, "");
+        sessions.insert("trae-code|s1".to_string(), new_session(&e, SessionPhase::WaitingPermission));
+        assert!(!prune_gone_apps(&mut sessions, 1000 + 10 * PROCESS_GONE_AFTER_MS, &|_| Some(false)));
+        assert_eq!(sessions.len(), 1);
     }
 
     #[test]
