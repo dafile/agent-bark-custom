@@ -550,28 +550,6 @@ pub async fn activate_agent_window(webview: Webview, agent: String) -> Result<()
         .map_err(|e| e.to_string())?
 }
 
-/// 悬浮窗「毛玻璃」底图：抓窗口背后那块屏幕、按 cell 取面积平均，交给前端当卡片底图。
-///
-/// 为什么不走 DWM 材质：远程桌面会话里 DWM 不合成亚克力（实测 WinForms 窗口调
-/// ACCENT_ENABLE_ACRYLICBLURBEHIND 返回成功、画面仍是不透明纯色），CSS backdrop-filter
-/// 又不跨窗口采样。自己抓屏是唯一在 RDP 下也真能看见「背后被糊掉」的路子。
-///
-/// 返回 null = 抓屏失败（前端保留上一帧，不会闪成纯色）。
-#[tauri::command]
-pub async fn frost_frame(
-    webview: Webview,
-    window: tauri::WebviewWindow,
-    cell: Option<u32>,
-) -> Result<Option<serde_json::Value>, String> {
-    require_window(&webview, WIDGET_ONLY)?;
-    let cell = cell.unwrap_or(6);
-    // 抓屏 + DwmFlush 是一段同步阻塞的 GDI 调用（约 20ms），别占住 tokio 工作线程
-    let frame = tokio::task::spawn_blocking(move || crate::widget::frost_frame(&window, cell))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(frame.map(|(w, h, data)| serde_json::json!({ "w": w, "h": h, "data": data })))
-}
-
 /// 悬浮窗右键菜单「关闭悬浮窗」：等价于把开关关掉（落盘 + 销毁窗口）。
 /// 广播 bark://widget-closed 让主窗口的悬浮窗设置页同步勾选态。
 #[tauri::command]
