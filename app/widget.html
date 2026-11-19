@@ -228,16 +228,16 @@
         opacity: calc(var(--faint-o) * var(--text-o));
       }
       /*
-        完成时刻（HH:MM）：等宽数字、比用时更淡一档——同一条完成行里「用了多久」
-        是主信息，「几点完成的」是备注。宽度固定 5 个字符（9:05），不随分钟数抖动。
+        完成时刻（HH:MM）：等宽数字，与「定格用时」同色——两列并排时亮度一致，
+        不会因为一列淡一列亮显得没对齐。宽度固定 5 个字符（9:05），不随分钟数抖动。
       */
       .finished {
         flex-shrink: 0;
         font-size: calc(var(--fs) - 1.5px);
         font-variant-numeric: tabular-nums;
         color: var(--fg);
-        /* 比用时再淡一档；再与「文字不透明度」相乘，两个都单调淡时才更淡 */
-        opacity: calc(0.85 * var(--faint-o) * var(--text-o));
+        /* 与 .elapsed 同一档：两个都乘「文字不透明度」，整体调暗时仍同步 */
+        opacity: calc(var(--faint-o) * var(--text-o));
       }
 
       /*
