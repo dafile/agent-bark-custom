@@ -143,7 +143,9 @@ function alphaPct(k: AlphaKey): number {
 
 const BG_TIP =
   "窗口本身是透明的：卡片底色的不透明度就是「看得见的透明」。渐变预设同样透出桌面，" +
-  "不透明度越低越能看见背后的内容";
+  "不透明度越低越能看见背后的内容。毛玻璃（acrylic）不一样——程序每两秒抓一次悬浮窗背后的" +
+  "屏幕画面，缩小后重新铺满卡片，所以背后是真的糊了（苹果 vibrancy 的同类效果），" +
+  "不是把底色变半透明：不透明度在这里是材质浓度，调到 0 也仍然模糊";
 
 async function load() {
   loadError.value = "";
@@ -781,7 +783,11 @@ onUnmounted(() => {
       <div class="setting-row mt-12">
         <div class="setting-text">
           <span class="setting-label">背景不透明度</span>
-          <span class="hint">越低越透，桌面的东西会更明显</span>
+          <span class="hint">{{
+            config.widget.bg === "acrylic"
+              ? "毛玻璃下这是材质浓度：调到 0 也能看见背后的模糊"
+              : "越低越透，桌面的东西会更明显"
+          }}</span>
         </div>
         <div class="opacity-cell">
           <input

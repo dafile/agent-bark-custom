@@ -48,6 +48,7 @@ pub fn run() {
             commands::save_widget_position,
             commands::set_widget_pinned,
             commands::activate_agent_window,
+            commands::frost_frame,
             commands::close_widget,
             commands::load_widget_completed,
             commands::save_widget_completed,

@@ -513,6 +513,9 @@ export const ELAPSED_FORMATS: { id: string; name: string; sample: string; tip: s
 
 export const WIDGET_BACKGROUNDS: { id: string; label: string; swatch: string }[] = [
   { id: "auto", label: "跟随主题", swatch: "linear-gradient(135deg, #2a2a30, #f2f2f5)" },
+  // 毛玻璃 = 后端抓窗口背后的画面、按格取面积平均后贴成底图（widget.rs 的 frost），
+  // 不是 CSS 半透明：色板画成「模糊的彩色斑块」才对得上实际观感
+  { id: "acrylic", label: "毛玻璃", swatch: "linear-gradient(135deg, #8fa4c8 0%, #c8b6d8 45%, #6f7f9a 100%)" },
   { id: "white", label: "纯白", swatch: "linear-gradient(135deg, #ffffff, #ececf1)" },
   { id: "black", label: "纯黑", swatch: "linear-gradient(135deg, #101013, #26262c)" },
   { id: "gray", label: "石墨", swatch: "linear-gradient(135deg, #34363d, #4a4d56)" },

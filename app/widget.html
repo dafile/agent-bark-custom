@@ -118,6 +118,26 @@
         border: 1px solid var(--card-border);
       }
 
+      /*
+        毛玻璃（背景预设 acrylic）：模糊是后端抓屏 + 面积平均做出来的，作为底图贴在
+        卡片最底层（见 widget.ts 的 sampleFrost / src-tauri/src/widget.rs 的 frost）。
+        卡片这一层只补「玻璃表面」：
+
+        - 顶部 1px 内高光是玻璃的受光边，用 inset 画（外阴影会被窗口边界硬裁）；
+        - 下面那条更淡的 inset 描边是玻璃的厚度感，不要换成 border：border 会把底图
+          往里挤 1px，模糊图的边缘就会露出一圈没对齐的亮边；
+        - 不要再加任何外发光：窗口恰好是卡片大小，圆角外的像素直接消失。
+      */
+      .bg-acrylic .card {
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.1),
+          inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+      }
+      :root[data-theme="light"].bg-acrylic .card {
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.6),
+          inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+      }
       .row-item {
         display: flex;
         align-items: center;

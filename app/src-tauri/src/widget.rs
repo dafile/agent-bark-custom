@@ -78,8 +78,12 @@ struct WidgetStyle {
 
 /// 合法的背景预设 id（与前端 widget.ts 的 BG_PRESETS 一一对应，改一处要一起改）。
 /// 未知值一律落回 auto（跟随主题）：手改 config.json 写错时卡片仍能正常显示。
+///
+/// `acrylic`（毛玻璃）不是 CSS 能做到的：它由系统 DWM 在**窗口背后**做实时模糊，
+/// 模糊由 frost 模块自己合成（抓窗口背后的屏幕）。加进 BG_IDS 只是让它成为一个合法的配置值。
 const BG_IDS: &[&str] = &[
     "auto",
+    "acrylic",
     "white",
     "black",
     "gray",
@@ -88,6 +92,9 @@ const BG_IDS: &[&str] = &[
     "forest",
     "custom",
 ];
+
+// 注：毛玻璃预设 id "acrylic" 只在前端用（widget.ts 的 syncFrost 据此抓底图），
+// 后端不再保留常量——模糊早就不在窗口材质里做了。
 
 /// 背景 id 归一（未知 → auto）
 pub fn canon_bg(raw: &str) -> &'static str {
@@ -326,6 +333,264 @@ fn create(app: &AppHandle, cfg: &WidgetConfig) -> tauri::Result<()> {
         .build()?;
     tracing::info!("悬浮窗已创建（x={x}, y={y}, pinned={}）", cfg.pinned);
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 毛玻璃（软件合成：抓窗口背后的屏幕，再取面积平均）
+// ---------------------------------------------------------------------------
+//
+// 苹果的 vibrancy = 系统合成器对**窗口背后**的内容做高斯模糊、叠一层材质色、提饱和。
+// Windows 上的等价物本来是 DWM 的 DWMWA_SYSTEMBACKDROP_TYPE / SetWindowCompositionAttribute
+// （都不占应用自己的渲染），但**远程桌面会话里 DWM 不合成亚克力**：实测给一个普通 WinForms
+// 窗口调 ACCENT_ENABLE_ACRYLICBLURBEHIND，返回成功、画面仍是不透明纯色（本用户的机器就是
+// RDP）。CSS 的 backdrop-filter 更不行——Chromium 在 Windows 上不跨窗口采样
+// （tauri-apps/tauri#12986）。所以「把背景不透明度调低只剩深浅差别」不是参数问题，
+// 而是根本没有那层模糊可以透出来。
+//
+// 这里自己做合成：
+//   1. 窗口临时加 WS_EX_LAYERED + alpha=0，DwmFlush 一帧——抓到的就是它背后的屏幕；
+//   2. 立刻恢复（约 20ms，且这一帧本来就是空的，人眼看不到闪）；
+//   3. 按 cell×cell 取面积平均降采样，这本身就是一次 box blur，几十个格点就够；
+//   4. base64 交给前端当卡片底图，浏览器再按 100% 拉回去（双线性插值 = 又一遍平滑）。
+//
+// 不引 png / image 依赖：降采样 + CSS 拉伸出来的效果肉眼无差（苹果的模糊半径也就
+// 十几个像素），而每帧多压一张 PNG 只会让这个两秒一次的采样显得更重。
+
+#[cfg(target_os = "windows")]
+mod frost {
+    use std::ffi::c_void;
+
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_LAYERED: i32 = 0x0008_0000;
+    const LWA_ALPHA: u32 = 0x0000_0002;
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const BI_RGB: u32 = 0;
+    const DIB_RGB_COLORS: u32 = 0;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        size: u32,
+        width: i32,
+        height: i32,
+        planes: u16,
+        bit_count: u16,
+        compression: u32,
+        size_image: u32,
+        x_ppm: i32,
+        y_ppm: i32,
+        clr_used: u32,
+        clr_important: u32,
+    }
+
+    #[repr(C)]
+    struct BitmapInfo {
+        header: BitmapInfoHeader,
+        colors: [u32; 3],
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        // HWND 用 isize：activate.rs 也声明了 GetWindowLongW，两边签名必须一致，
+        // 否则 clashing_extern_declarations 会警告（同一符号两种原型）。
+        fn GetDC(hwnd: isize) -> *mut c_void;
+        fn ReleaseDC(hwnd: isize, hdc: *mut c_void) -> i32;
+        fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+        fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+        fn SetWindowLongW(hwnd: isize, index: i32, value: i32) -> i32;
+        fn SetLayeredWindowAttributes(hwnd: isize, key: u32, alpha: u8, flags: u32) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+        fn CreateCompatibleBitmap(hdc: *mut c_void, w: i32, h: i32) -> *mut c_void;
+        fn SelectObject(hdc: *mut c_void, obj: *mut c_void) -> *mut c_void;
+        fn BitBlt(
+            dst: *mut c_void,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            src: *mut c_void,
+            sx: i32,
+            sy: i32,
+            rop: u32,
+        ) -> i32;
+        fn GetDIBits(
+            hdc: *mut c_void,
+            bmp: *mut c_void,
+            start: u32,
+            lines: u32,
+            bits: *mut c_void,
+            info: *mut BitmapInfo,
+            usage: u32,
+        ) -> i32;
+        fn DeleteObject(obj: *mut c_void) -> i32;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+    }
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmFlush() -> i32;
+    }
+
+    /// 从屏幕 (x,y) 起抓 w×h 的像素（BGRA，行序自上而下）
+    fn grab(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
+        unsafe {
+            let screen = GetDC(0);
+            if screen.is_null() {
+                return None;
+            }
+            let mem = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(mem, bmp);
+            let blit = BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY);
+            let mut px = vec![0u8; (w as usize) * (h as usize) * 4];
+            let mut info = BitmapInfo {
+                header: BitmapInfoHeader {
+                    size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    width: w,
+                    // 负高度 = 自上而下，省掉再翻转一遍
+                    height: -h,
+                    planes: 1,
+                    bit_count: 32,
+                    compression: BI_RGB,
+                    size_image: 0,
+                    x_ppm: 0,
+                    y_ppm: 0,
+                    clr_used: 0,
+                    clr_important: 0,
+                },
+                colors: [0; 3],
+            };
+            let got = GetDIBits(
+                mem,
+                bmp,
+                0,
+                h as u32,
+                px.as_mut_ptr() as *mut c_void,
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            SelectObject(mem, old);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            ReleaseDC(0, screen);
+            if blit == 0 || got == 0 {
+                None
+            } else {
+                Some(px)
+            }
+        }
+    }
+
+    /// 按 cell×cell 取面积平均（= 一次 box blur）
+    fn downsample(px: &[u8], w: u32, h: u32, cell: u32) -> (u32, u32, Vec<u8>) {
+        let ow = (w + cell - 1) / cell;
+        let oh = (h + cell - 1) / cell;
+        let mut out = Vec::with_capacity((ow * oh * 3) as usize);
+        for oy in 0..oh {
+            let y0 = oy * cell;
+            let y1 = ((oy + 1) * cell).min(h);
+            for ox in 0..ow {
+                let x0 = ox * cell;
+                let x1 = ((ox + 1) * cell).min(w);
+                let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        let i = ((sy * w + sx) * 4) as usize;
+                        b += px[i] as u32;
+                        g += px[i + 1] as u32;
+                        r += px[i + 2] as u32;
+                        n += 1;
+                    }
+                }
+                let n = n.max(1);
+                out.push((r / n) as u8);
+                out.push((g / n) as u8);
+                out.push((b / n) as u8);
+            }
+        }
+        (ow, oh, out)
+    }
+
+    /// 标准 base64（前端 atob 直接解）
+    pub fn b64(data: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::with_capacity(data.len() / 3 * 4 + 4);
+        for chunk in data.chunks(3) {
+            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+            let n = ((chunk[0] as u32) << 16) | (b1 << 8) | b2;
+            s.push(T[(n >> 18) as usize & 63] as char);
+            s.push(T[(n >> 12) as usize & 63] as char);
+            s.push(if chunk.len() > 1 {
+                T[(n >> 6) as usize & 63] as char
+            } else {
+                '='
+            });
+            s.push(if chunk.len() > 2 {
+                T[n as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+        s
+    }
+
+    /// 抓「hwnd 背后」的画面并降采样。抓之前必须把窗口自己藏掉（alpha=0），
+    /// 否则抓到的全是卡片自己——拿截屏验证毛玻璃时最容易踩的就是这个坑。
+    pub fn sample(hwnd: isize, cell: u32) -> Option<(u32, u32, Vec<u8>)> {
+        unsafe {
+            let mut rc = Rect::default();
+            if GetWindowRect(hwnd, &mut rc) == 0 {
+                return None;
+            }
+            let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+            if w <= 0 || h <= 0 {
+                return None;
+            }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+            let _ = DwmFlush();
+            let shot = grab(rc.left, rc.top, w, h);
+            // 必须无条件恢复：中途失败会把悬浮窗永久留在「不可见」状态
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, ex);
+            let _ = DwmFlush();
+            let px = shot?;
+            Some(downsample(&px, w as u32, h as u32, cell.max(1)))
+        }
+    }
+}
+
+/// 抓一帧「窗口背后」的模糊底图，返回 (格点宽, 格点高, base64 RGB)
+///
+/// 由前端在 bg = acrylic 时按节拍调用（见 app/src/widget.ts 的 sampleFrost）；
+/// 抓屏是同步阻塞的 GDI 调用，命令层必须放到 spawn_blocking 里跑。
+pub fn frost_frame(window: &tauri::WebviewWindow, cell: u32) -> Option<(u32, u32, String)> {
+    #[cfg(target_os = "windows")]
+    {
+        // HWND 内部是 *mut c_void，这里统一按 isize 传（与 activate.rs 的声明一致）
+        let hwnd = window.hwnd().ok()?.0 as isize;
+        let (w, h, rgb) = frost::sample(hwnd, cell.clamp(2, 32))?;
+        Some((w, h, frost::b64(&rgb)))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, cell);
+        None
+    }
 }
 
 #[cfg(test)]

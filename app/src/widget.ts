@@ -13,6 +13,7 @@
 // 关闭时还原。坐标口径：配置里的 x/y 是卡片左上角（逻辑像素），
 // Rust 建窗与这里的位置上报共用这一口径（见 widget.rs 模块注释）。
 
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { currentMonitor, getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
 import {
@@ -1031,6 +1032,68 @@ function hexToRgb(hex: string): [number, number, number] {
  * 所有预设都乘上用户的不透明度：窗口本身是 transparent 的，alpha 就是「看得见的透明」，
  * 不需要（也没有）窗口级透明度。渐变预设同样按 alpha 叠，透出的是桌面而不是白底。
  */
+// ---- 毛玻璃底图（软件合成） ----
+//
+// 后端的 frost_frame 会先把悬浮窗自己藏一帧（alpha=0 + DwmFlush），抓窗口背后的屏幕，
+// 再按 6px 取面积平均，base64 回来。这里画进一张只有几十个像素宽的小 canvas 转成 dataURL，
+// 当卡片底图用：浏览器再按 100% 拉回原尺寸时会有一次双线性插值，两层加起来就是「背后糊掉」。
+//
+// 为什么不靠 CSS backdrop-filter / DWM 亚克力：前者在 Windows 上不跨窗口采样
+// （tauri-apps/tauri#12986），后者在远程桌面会话里 DWM 根本不合成——两者共同的结果就是
+// 「背景不透明度越调越低、只剩深浅差别」，也就是用户说的「你做的真的对吗」。
+let frostUrl = "";
+let frostTimer: number | null = null;
+let frostBusy = false;
+
+async function sampleFrost(): Promise<void> {
+  if (frostBusy || style.bg !== "acrylic") return;
+  frostBusy = true;
+  try {
+    const frame = await invoke<{ w: number; h: number; data: string } | null>("frost_frame", {
+      cell: 6,
+    });
+    if (!frame || !frame.w || !frame.h || typeof frame.data !== "string") return;
+    const bin = atob(frame.data);
+    const canvas = document.createElement("canvas");
+    canvas.width = frame.w;
+    canvas.height = frame.h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const img = ctx.createImageData(frame.w, frame.h);
+    for (let i = 0, j = 0; i < img.data.length; i += 4, j += 3) {
+      img.data[i] = bin.charCodeAt(j);
+      img.data[i + 1] = bin.charCodeAt(j + 1);
+      img.data[i + 2] = bin.charCodeAt(j + 2);
+      img.data[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    const url = canvas.toDataURL("image/png");
+    if (url !== frostUrl) {
+      frostUrl = url;
+      applyStyle();
+    }
+  } catch {
+    // 抓屏失败（切了会话 / 屏幕锁了 / 被 UAC 挡住）：保留上一帧，别退回纯色
+  } finally {
+    frostBusy = false;
+  }
+}
+
+/** 只有 bg=acrylic 才需要底图：其它预设是纯色/渐变，别白抓屏 */
+function syncFrost() {
+  if (style.bg === "acrylic") {
+    if (frostTimer === null) {
+      void sampleFrost();
+      // 两秒一次：桌面本来就不怎么变，抓太勤只会让 GDI 抓屏抢渲染时隙
+      frostTimer = window.setInterval(() => void sampleFrost(), 2000);
+    }
+  } else if (frostTimer !== null) {
+    window.clearInterval(frostTimer);
+    frostTimer = null;
+    frostUrl = "";
+  }
+}
+
 function bgCss(): { bg: string; border: string; light: boolean } {
   // 0 = 完全透明（只剩图标与状态灯，窗口看不见）；1 = 实心。上限见 clampOpacity 的 Rust 侧
   const a = Math.min(1, Math.max(0, Number.isFinite(style.bg_opacity) ? style.bg_opacity : 0.92));
@@ -1045,6 +1108,34 @@ function bgCss(): { bg: string; border: string; light: boolean } {
     return `linear-gradient(135deg, rgba(${r1}, ${g1}, ${b1}, ${a}) 0%, rgba(${r2}, ${g2}, ${b2}, ${a}) 100%)`;
   };
   switch (style.bg) {
+    case "acrylic": {
+      // 毛玻璃的模糊不在 CSS 里：后端每两秒抓一次「窗口背后」的屏幕画面（见 sampleFrost /
+      // frost_frame），取面积平均后作为最底层的底图贴在这里。这里只叠玻璃表面那几层：
+      // 斜向高光 + 材质色，浓度跟「背景不透明度」走。
+      //
+      // 三层顺序（CSS 多背景：先写的在上）：高光 → 材质色 → 背后画面。
+      // film 上限 0.42：再浓就把底图盖没了，又变回上一版那种「半透明纯色」——
+      // 那正是被用户看穿的地方（背后一点没糊，只有深浅差别）。
+      // 材质色单独写成一层 linear-gradient 而不是 background-color：--card-bg 整串塞进
+      // background 简写里，颜色只能出现在最后一项，而最后一项必须是底图。
+      const top = 0.1 * a;
+      const mid = 0.035 * a;
+      const film = 0.42 * a;
+      const [fr, fg, fb] = themeLight ? [250, 250, 252] : [22, 22, 26];
+      const filmHex = Number(film.toFixed(3));
+      const sheen = `linear-gradient(180deg, rgba(255, 255, 255, ${Number(top.toFixed(3))}) 0%, rgba(255, 255, 255, ${Number(mid.toFixed(3))}) 42%, rgba(255, 255, 255, 0) 100%)`;
+      const filmLayer = `linear-gradient(rgba(${fr}, ${fg}, ${fb}, ${filmHex}), rgba(${fr}, ${fg}, ${fb}, ${filmHex}))`;
+      const bg = frostUrl
+        ? `${sheen}, ${filmLayer}, url("${frostUrl}") center / 100% 100% no-repeat`
+        : `${sheen}, ${filmLayer}`;
+      return {
+        bg,
+        border: themeLight
+          ? `rgba(0, 0, 0, ${Number((0.1 * a + 0.06).toFixed(3))})`
+          : `rgba(255, 255, 255, ${Number((0.16 * a + 0.05).toFixed(3))})`,
+        light: themeLight,
+      };
+    }
     case "white":
       return { bg: solid(255, 255, 255), border: edge(0, 0, 0, 0.1), light: true };
     case "black":
@@ -1103,6 +1194,10 @@ function applyStyle() {
   const fg = typeof style.font_color === "string" ? style.font_color : "";
   if (/^#[0-9a-fA-F]{6}$/.test(fg)) root.style.setProperty("--fg", fg);
   else root.style.removeProperty("--fg");
+  // 毛玻璃要单独的圆角与内高光：材质铺满窗口矩形，圆角必须与 DWM 的系统圆角对齐
+  root.classList.toggle("bg-acrylic", style.bg === "acrylic");
+  // 毛玻璃要底图：切进来就开抓，切走就停（其它预设不该有抓屏开销）
+  syncFrost();
   const { bg, border, light } = bgCss();
   root.style.setProperty("--card-bg", bg);
   root.style.setProperty("--card-border", border);
