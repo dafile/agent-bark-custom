@@ -69,8 +69,14 @@ pub struct SessionStatus {
 }
 
 /// 心跳静止超过该时长的会话视为僵死（agent 被杀时不会有 Stop 事件），
-/// 读取/处理新事件时淘汰，防止状态永远卡在「运行中」
-pub const STALE_AFTER_MS: i64 = 10 * 60 * 1000;
+/// 读取/处理新事件时淘汰，防止状态永远卡在「运行中」。
+///
+/// 2026-11-19 由 10 分钟收紧到 3 分钟：用户两次截图报「没在跑，时长还在涨」，
+/// 其中一次那行正好停在 9'21"——10 分钟的保守值让已经没人干活的行在卡片上多留了
+/// 近十分钟。带 keepalive 心跳的 adapter（DSH 每 30s 补一次）不受影响；真的跑长单个
+/// 工具而被误判时，用环境变量 `BARK_STALE_AFTER_MS` 或配置项 `session.stale_after_sec`
+/// 放宽即可（两者都优于改这个默认值）。
+pub const STALE_AFTER_MS: i64 = 3 * 60 * 1000;
 /// 覆盖判死时长的环境变量名（见 `stale_after_ms`）
 pub const STALE_ENV: &str = "BARK_STALE_AFTER_MS";
 /// 覆盖值的下限：低于这个值误杀风险太大（正常工具调用也会有几十秒静默）
@@ -1223,7 +1229,7 @@ fn prune_and_snapshot(
 /// 也没有任何「会话结束」类事件）——于是流光永远停在思考色（用户实测复现），状态表条目也只在
 /// 15s 轮询的快照过滤里「看不见」，并没有真正被清掉。这里让判死自己发生：
 /// 清表 + 推前端快照 + 该转失败色的转失败色、该收回的收回。
-/// 进程消失判死的静默门槛。
+/// 窗口消失判死的静默门槛。
 ///
 /// 与 `quiet_after_sec`（默认 120s）同量级：长思考 / 长工具期间 hook 会静默，但进程还在，
 /// 这条路径不会碰它们；刚被关掉又马上重开的应用也还有 2 分钟缓冲。
@@ -1234,13 +1240,14 @@ const PROCESS_GONE_AFTER_MS: i64 = 120_000;
 /// **为什么需要这一层**：关掉应用（点 × / 任务管理器结束 / Store 版被系统回收）时
 /// agent 不会发终态事件，过去只能等 [`STALE_AFTER_MS`]（10 分钟）心跳超时。这十分钟里
 /// 悬浮窗那一行还在涨时、状态灯还亮着，点图标却回「Codex 没启动」——两边说的不是一回事
-/// （实测 Store 版 Codex 15:16 就退出了，行到 15:27 才被心跳判死）。进程还在不在是硬证据，
-/// 而且比心跳早得多。
+/// （实测 Store 版 Codex 15:16 就退出了，行到 15:27 才被心跳判死）。窗口还在不在是硬证据，
+/// 而且比心跳早得多——**只看进程名不行**：Store 版 ChatGPT 关窗后仍常驻十几个进程，
+/// codex 的 MCP / 沙箱服务也一直在跑，那样永远判不了死（用户两次截图报的就是这个）。
 ///
 /// 三条克制：
 /// - 只摘「运行中」相位（Thinking / ToolRunning）；等待输入、等待确认的会话不动。
 /// - 只摘静默已超 [`PROCESS_GONE_AFTER_MS`] 的，避免应用重启的瞬间被误摘。
-/// - `probe` 回 `None`（没登记 exe 名单 / 拿不到进程快照）一律不摘。
+/// - `probe` 回 `None`（没登记 exe 名单 / 拿不到窗口扫描）一律不摘。
 ///
 /// 返回是否摘掉了条目。
 fn prune_gone_apps<F: Fn(&str) -> Option<bool>>(
@@ -1268,7 +1275,7 @@ fn prune_gone_apps<F: Fn(&str) -> Option<bool>>(
 }
 
 pub fn sweep_stale_sessions(state: &Arc<AppState>, app: &AppHandle) {
-    sweep_with_probe(state, app, crate::activate::agent_process_running);
+    sweep_with_probe(state, app, crate::activate::agent_window_alive);
 }
 
 /// 巡检主体（`probe` 可注入，便于单测）。
