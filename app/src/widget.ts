@@ -1050,7 +1050,7 @@ async function sampleFrost(): Promise<void> {
   frostBusy = true;
   try {
     const frame = await invoke<{ w: number; h: number; data: string } | null>("frost_frame", {
-      cell: 6,
+      cell: 8,
     });
     if (!frame || !frame.w || !frame.h || typeof frame.data !== "string") return;
     const bin = atob(frame.data);
@@ -1060,10 +1060,18 @@ async function sampleFrost(): Promise<void> {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const img = ctx.createImageData(frame.w, frame.h);
+    // 苹果的 vibrancy 不只是「糊」：HIG 说材质要 "blurs and adjusts the luminosity of
+    // background content"，透过来的颜色还要被提饱和——不然拿到的是一层灰浆。
+    // 这里按亮度把每个像素往两端推（灰度不变、彩度放大 1.45 倍）。
+    const sat = 1.45;
     for (let i = 0, j = 0; i < img.data.length; i += 4, j += 3) {
-      img.data[i] = bin.charCodeAt(j);
-      img.data[i + 1] = bin.charCodeAt(j + 1);
-      img.data[i + 2] = bin.charCodeAt(j + 2);
+      const r = bin.charCodeAt(j);
+      const g = bin.charCodeAt(j + 1);
+      const b = bin.charCodeAt(j + 2);
+      const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      img.data[i] = Math.min(255, Math.max(0, y + (r - y) * sat));
+      img.data[i + 1] = Math.min(255, Math.max(0, y + (g - y) * sat));
+      img.data[i + 2] = Math.min(255, Math.max(0, y + (b - y) * sat));
       img.data[i + 3] = 255;
     }
     ctx.putImageData(img, 0, 0);
@@ -1114,13 +1122,13 @@ function bgCss(): { bg: string; border: string; light: boolean } {
       // 斜向高光 + 材质色，浓度跟「背景不透明度」走。
       //
       // 三层顺序（CSS 多背景：先写的在上）：高光 → 材质色 → 背后画面。
-      // film 上限 0.42：再浓就把底图盖没了，又变回上一版那种「半透明纯色」——
+      // film 上限 0.36：再浓就把底图盖没了，又变回上一版那种「半透明纯色」——
       // 那正是被用户看穿的地方（背后一点没糊，只有深浅差别）。
       // 材质色单独写成一层 linear-gradient 而不是 background-color：--card-bg 整串塞进
       // background 简写里，颜色只能出现在最后一项，而最后一项必须是底图。
       const top = 0.1 * a;
       const mid = 0.035 * a;
-      const film = 0.42 * a;
+      const film = 0.36 * a;
       const [fr, fg, fb] = themeLight ? [250, 250, 252] : [22, 22, 26];
       const filmHex = Number(film.toFixed(3));
       const sheen = `linear-gradient(180deg, rgba(255, 255, 255, ${Number(top.toFixed(3))}) 0%, rgba(255, 255, 255, ${Number(mid.toFixed(3))}) 42%, rgba(255, 255, 255, 0) 100%)`;
