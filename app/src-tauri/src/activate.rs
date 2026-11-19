@@ -64,6 +64,23 @@ const AGENT_EXES: &[(&str, &[&str])] = &[
     ("doubao-work", &["doubao.exe", "doubao work.exe"]),
 ];
 
+/// 标题兜底用的**额外**别名（`display_name` 之外，小写）。
+///
+/// 为什么需要：Store 版 Codex 的窗口标题写的是 "ChatGPT"，而它的 exe 名单里
+/// `chatgpt.exe` 在 MSIX 打包进程上常常查不到名字——同一台机器上激活
+/// DeepSeekRuntime 时实测就是「可见exe窗=0 标题命中=1」。exe 与标题两条路同时落空，
+/// 用户点图标收到的回执就成了「Codex 没启动」，可窗口明明开着。
+const AGENT_TITLE_ALIASES: &[(&str, &[&str])] = &[("codex", &["chatgpt"])];
+
+/// 某个 agent 的标题别名（没有就是空表）。
+pub fn title_aliases(agent_id: &str) -> &'static [&'static str] {
+    AGENT_TITLE_ALIASES
+        .iter()
+        .find(|(id, _)| *id == agent_id)
+        .map(|(_, v)| *v)
+        .unwrap_or(&[])
+}
+
 /// 把某个 agent 的窗口提到前台。agent_id 是 AgentKind 的 id（widget.ts 的 data-agent）。
 ///
 /// 返回的 Err 文案会被前端原样浮在那一行上，所以要写成给人看的话。
@@ -74,27 +91,28 @@ pub fn activate(agent_id: &str) -> Result<(), String> {
         .find(|(id, _)| *id == agent_id)
         .map(|(_, exes)| *exes)
         .unwrap_or(&[]);
-    imp::activate(label, exes)
+    imp::activate(label, exes, title_aliases(agent_id))
 }
 
-/// 这个 agent 的可执行文件此刻还有进程在跑吗。
+/// 这个 agent 此刻还算「开着」吗——判据是**有没有顶层窗口**，不是进程在不在。
 ///
-/// 与 [`activate`] 的分工：那里的窗口扫描回答「能不能把它的窗口提到前台」，
-/// 这里只回答「它还开着吗」——**不需要窗口**，命令行版（codex.exe 跑在终端里）也算活着。
+/// 最初这里只看进程名，结果在用户的机器上完全判不了死：
+/// Store 版 ChatGPT 关掉窗口后仍常驻十几个 ChatGPT.exe，codex 的 MCP / 沙箱服务
+/// （codex-auto-retry-mcp、codex-windows-sandbox-service）更是关不掉，
+/// `agent_process_running("codex")` 永远回 true，于是悬浮窗那一行一直涨时、状态灯一直亮，
+/// 点图标却回「Codex 没启动」——用户两次截图报的就是这个矛盾。
 ///
-/// 用途是给心跳判死补一条硬证据：关掉应用时 agent 不会发终态事件，过去只能等 10 分钟
-/// 心跳超时，这段时间里悬浮窗那一行还在涨时、状态灯还亮着，点图标却回「没启动」。
-/// 进程消失比心跳超时早得多，也更可信。
+/// 窗口才是用户眼里的「开着」：`Scan::owns_window` 认的是该 exe 名下、非浮层的顶层窗口
+/// （不可见/最小化到托盘也算，那是「在跑但没窗口」），进程退出时它自然为 false。
 ///
 /// `None` = 这张表里没给它登记 exe 名单（gemini-cli / qwen-code 之类），无从判定，
 /// 调用方必须当作「不知道」，不能据此判死。
-pub fn agent_process_running(agent_id: &str) -> Option<bool> {
-    let exes: &[&str] = AGENT_EXES
+pub fn agent_window_alive(agent_id: &str) -> Option<bool> {
+    let (label, exes) = AGENT_EXES
         .iter()
         .find(|(id, _)| *id == agent_id)
-        .map(|(_, exes)| *exes)
-        .filter(|exes| !exes.is_empty())?;
-    imp::any_process(exes)
+        .filter(|(_, exes)| !exes.is_empty())?;
+    Some(imp::any_window(label, exes, title_aliases(agent_id)))
 }
 
 #[cfg(windows)]
@@ -152,9 +170,6 @@ mod imp {
         fn QueryFullProcessImageNameW(process: Handle, flags: u32, buf: *mut u16, size: *mut u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
         fn GetCurrentThreadId() -> u32;
-        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
-        fn Process32FirstW(snap: Handle, entry: *mut ProcessEntry32W) -> i32;
-        fn Process32NextW(snap: Handle, entry: *mut ProcessEntry32W) -> i32;
     }
 
     /// 进程 pid → 可执行文件名（小写，不含目录）。拿不到（已退出 / 权限不够）就是 None。
@@ -174,62 +189,6 @@ mod imp {
             let path = String::from_utf16_lossy(&buf[..size as usize]);
             // 手动按两种分隔符切：rsplit(['\\', '/']) 要较新的 Pattern 实现
             path.rsplit(|c| c == '\\' || c == '/').next().map(|s| s.to_ascii_lowercase())
-        }
-    }
-
-    /// TH32CS_SNAPPROCESS：进程快照只看进程，不带线程/模块
-    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
-    const MAX_PATH_W: usize = 260;
-
-    /// PROCESSENTRY32W（与 windows-sys 的定义逐字段对齐）。
-    /// 自己写而不是引 windows crate：这里只要 exe 名，不值得多一个依赖。
-    #[repr(C)]
-    struct ProcessEntry32W {
-        dw_size: u32,
-        cnt_usage: u32,
-        th32_process_id: u32,
-        th32_default_heap_id: usize,
-        th32_module_id: u32,
-        cnt_threads: u32,
-        th32_parent_process_id: u32,
-        pc_pri_class_base: i32,
-        dw_flags: u32,
-        sz_exe_file: [u16; MAX_PATH_W],
-    }
-
-    /// 有没有任何一个 exe（小写、不带目录）此刻正跑着。
-    ///
-    /// 只看进程、不看窗口：这里回答的是「这个应用还开着吗」，不是「能不能把它的窗口提上来」。
-    /// 快照拿不到时返回 None（按「不知道」处理，绝不据此判死）。
-    pub fn any_process(exes: &[&str]) -> Option<bool> {
-        if exes.is_empty() {
-            return None;
-        }
-        unsafe {
-            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            // INVALID_HANDLE_VALUE (-1) 也算拿不到
-            if snap == 0 || snap == -1 {
-                return None;
-            }
-            let mut entry = std::mem::zeroed::<ProcessEntry32W>();
-            entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
-            let mut hit = false;
-            let mut ok = Process32FirstW(snap, &mut entry);
-            while ok != 0 {
-                let name: String = {
-                    let raw = &entry.sz_exe_file;
-                    let end = raw.iter().position(|c| *c == 0).unwrap_or(raw.len());
-                    String::from_utf16_lossy(&raw[..end]).to_ascii_lowercase()
-                };
-                if !name.is_empty() && exes.contains(&name.as_str()) {
-                    hit = true;
-                    break;
-                }
-                entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
-                ok = Process32NextW(snap, &mut entry);
-            }
-            CloseHandle(snap);
-            Some(hit)
         }
     }
 
@@ -278,6 +237,8 @@ mod imp {
         exes: &'static [&'static str],
         /// agent 显示名（标题兜底用）
         label: &'static str,
+        /// 标题兜底别名（见 `AGENT_TITLE_ALIASES`）
+        aliases: &'static [&'static str],
         scan: Scan,
         /// pid → exe 名（同一个应用常有好几个顶层窗口，别重复开进程查）
         names: HashMap<u32, Option<String>>,
@@ -285,7 +246,7 @@ mod imp {
 
     unsafe extern "system" fn enum_cb(hwnd: Hwnd, lparam: isize) -> i32 {
         let ctx = &mut *(lparam as *mut Ctx);
-        let Ctx { exes, label, scan, names } = ctx;
+        let Ctx { exes, label, aliases, scan, names } = ctx;
         // 只认根属主窗口：一个应用常有好几个顶层窗口（工具栏、隐藏的宿主窗），
         // 提附属小窗等于什么都没做
         if GetAncestor(hwnd, GA_ROOTOWNER) != hwnd {
@@ -323,7 +284,8 @@ mod imp {
         // 拿它匹配等于把用户根本看不见的窗亮出来
         if visible && titled && !overlay && !label.is_empty() {
             let title = window_title(hwnd).to_lowercase();
-            if title.contains(&label.to_lowercase()) {
+            // label 是 display_name（"Codex"），Store 版窗口标题写的却是 "ChatGPT"
+            if title.contains(&label.to_lowercase()) || aliases.iter().any(|a| title.contains(a)) {
                 scan.visible_title.push(hwnd);
             }
         }
@@ -361,10 +323,15 @@ mod imp {
     }
 
     /// 扫一遍桌面上的顶层窗口（含不可见的）。
-    fn scan_windows(label: &'static str, exes: &'static [&'static str]) -> Scan {
+    fn scan_windows(
+        label: &'static str,
+        exes: &'static [&'static str],
+        aliases: &'static [&'static str],
+    ) -> Scan {
         let mut ctx = Ctx {
             exes,
             label,
+            aliases,
             scan: Scan {
                 visible_exe: Vec::new(),
                 visible_title: Vec::new(),
@@ -380,8 +347,39 @@ mod imp {
         ctx.scan
     }
 
-    pub fn activate(label: &'static str, exes: &'static [&'static str]) -> Result<(), String> {
-        let scan = scan_windows(label, exes);
+    /// 用户眼里「这个应用还开着」吗：有没有**看得见、有标题**的顶层窗口。
+    ///
+    /// 不用 [`Scan::owns_window`]：它只要有个非浮层的顶层窗口就算数，而 Electron /
+    /// Store 应用（ChatGPT、Codex++）关掉界面之后还挂着一堆无标题的隐藏宿主窗，
+    /// 那样判死永远不触发——正是用户报的「Codex 没启动，行还在跑」。
+    ///
+    /// 最小化不算「看不见」：最小化窗口的 IsWindowVisible 仍是 1，仍然计入。
+    pub fn any_window(
+        label: &'static str,
+        exes: &'static [&'static str],
+        aliases: &'static [&'static str],
+    ) -> bool {
+        let scan = scan_windows(label, exes, aliases);
+        !scan.visible_exe.is_empty() || !scan.visible_title.is_empty()
+    }
+
+    pub fn activate(
+        label: &'static str,
+        exes: &'static [&'static str],
+        aliases: &'static [&'static str],
+    ) -> Result<(), String> {
+        let scan = scan_windows(label, exes, aliases);
+        // 留痕：用户点图标报「没启动」时要能对上**当时**到底扫到了什么——
+        // exe 名单漏配、Store 版进程查不到 exe 名、窗口恰好被切到别的虚拟桌面，
+        // 这三件事在日志里长得完全不一样，事后靠猜一个都对不上。
+        tracing::info!(
+            "激活 {label}：可见exe窗={} 标题命中={} 浮层={} 隐藏={} 挂着顶层窗={}",
+            scan.visible_exe.len(),
+            scan.visible_title.len(),
+            scan.overlay_exe.len(),
+            scan.hidden_exe.len(),
+            scan.owns_window
+        );
         // 先 exe，再标题；同一个应用有多个窗口时取 Z 序最上面的那个
         if let Some(hwnd) = scan.best() {
             return focus(hwnd).map_err(|e| format!("{label}：{e}"));
@@ -403,13 +401,21 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    pub fn activate(label: &'static str, _exes: &'static [&'static str]) -> Result<(), String> {
+    pub fn activate(
+        label: &'static str,
+        _exes: &'static [&'static str],
+        _aliases: &'static [&'static str],
+    ) -> Result<(), String> {
         Err(format!("{label}：切窗口只在 Windows 上可用"))
     }
 
-    /// 非 Windows 没有进程快照可看：一律「不知道」，调用方不会据此判死。
-    pub fn any_process(_exes: &[&str]) -> Option<bool> {
-        None
+    /// 非 Windows 没有窗口扫描可做：一律「不知道」，调用方不会据此判死。
+    pub fn any_window(
+        _label: &'static str,
+        _exes: &'static [&'static str],
+        _aliases: &'static [&'static str],
+    ) -> bool {
+        true
     }
 }
 
