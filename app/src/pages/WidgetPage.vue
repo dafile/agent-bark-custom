@@ -89,13 +89,19 @@ const COMPLETION_GLOW_COUNT_TIP =
 
 const STALE_TIP =
   "agent 进程消失（或心跳停了）之后，超过这个时长没新活动，这条会话就从悬浮窗和面板里消失。" +
-  "默认 600 秒（10 分钟）。调小 = 更快清掉僵尸行，代价是长任务的长工具调用可能被误判；" +
+  "默认 180 秒（3 分钟）。调小 = 更快清掉僵尸行，代价是长任务的长工具调用可能被误判；" +
   "调大 = 更宽容。环境变量 BARK_STALE_AFTER_MS（毫秒）仍优先于这里";
 
 const QUIET_TIP =
   "超过这个时长没有新活动，就把状态灯转灰、状态文字后面标「静默 N 分」，但行不会消失——" +
   "「静默」只说明没动静，不等于结束（长工具、等待确认都可能是这样）；真的没了由上面的「判死时长」处理。" +
   "0 = 不标记。建议明显小于判死时长";
+
+const TRIPLE_TIP =
+  "开着时，在进行中的行上快速连点三下就把这一行收起来（只摘视图，不影响后端会话）——" +
+  "会话已经没在跑、灯早就转灰，却要等「判死时长」才消失时，用这个手动收。" +
+  "收起来之后那个会话只要又动了（有新心跳），它会自己回来，用时按新回合从 0 重新计。" +
+  "关掉后三击什么也不做；两种情况双击行都仍是打开主面板";
 
 const PREVIEW_TIP =
   "往悬浮窗里插一条样例完成通知，只为看清这条通知当前长什么样（图标、完成时刻、用时、状态灯、背景）。" +
@@ -733,6 +739,29 @@ onUnmounted(() => {
           />
           <span class="input-unit">秒</span>
         </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="label-line">
+            <span class="setting-label label-text">三击移除静默任务</span>
+            <span v-tooltip="TRIPLE_TIP" class="help-mark" role="img" :aria-label="TRIPLE_TIP">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.1" />
+                <path d="M8 4.9v4" />
+                <circle class="dot" cx="8" cy="11.1" r="0.9" />
+              </svg>
+            </span>
+          </div>
+          <span class="hint">在悬浮窗的行上快点三下 → 把这一行收起来（不用等判死）</span>
+        </div>
+        <label class="switch">
+          <input
+            type="checkbox"
+            :checked="config.widget.triple_click_hide"
+            @change="toggle('triple_click_hide', ($event.target as HTMLInputElement).checked)"
+          />
+          <span class="track"></span>
+        </label>
       </div>
       <div class="hint mt-12">0 = 不标记；建议明显小于判死时长（默认 120 秒 / 600 秒）。</div>
     </div>

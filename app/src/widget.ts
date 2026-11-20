@@ -61,6 +61,8 @@ interface WidgetStyle {
   activate_on_double: boolean;
   /** 点完成行的图标切窗口成功后，顺手把这条通知关掉（省得再点 ×） */
   dismiss_on_activate: boolean;
+  /** 在进行中的行上快速连点三下 → 把这一行摘掉（只摘视图；那个会话再来心跳就自动回来） */
+  triple_click_hide: boolean;
   /** 静默阈值（秒）：超过这么久没新活动 → 灯转灰 + 标「静默 N 分」。0 = 不标记 */
   quiet_after_sec: number;
   completed_keep: number;
@@ -102,6 +104,7 @@ const DEFAULT_STYLE: WidgetStyle = {
   click_activate: true,
   activate_on_double: false,
   dismiss_on_activate: true,
+  triple_click_hide: true,
   quiet_after_sec: 120,
   completed_keep: 5,
   completed_dismiss_sec: 60,
@@ -178,6 +181,14 @@ const ACTIVATE_THROTTLE_MS = 400;
 const CLICK_MAX_MS = 800;
 /** 双击模式：两下之间超过这么久就当两次独立的单击（第一下什么都不做） */
 const DOUBLE_CLICK_MS = 500;
+/**
+ * 三击判定窗口（毫秒）：第二下按下后再等这么久，没等来第三下才算「双击」。
+ *
+ * 三击和双击共用一个 e.detail 计数，双击又绑在「打开主面板」上——不推迟的话，
+ * 打三击的前两下已经能把主面板弹出来了。320ms 落在系统默认双击间隔（500ms）之内，
+ * 正常手速连点三下都赶得上，也不至于让双击变得拖沓
+ */
+const TRIPLE_GAP_MS = 320;
 
 type StateColor = "thinking" | "waiting" | "completed" | "failed";
 
@@ -388,6 +399,28 @@ interface CompletedPreview {
  * （daemon 收到终态立刻 remove），只能在还能看到快照时先把 started_at 记下来。
  */
 const startedAtByKey = new Map<string, number>();
+
+/**
+ * 被三击摘掉的会话：`agent|session_id` → 摘掉那一刻它的 `last_activity`。
+ *
+ * 只是个**视图层**的黑名单：后端照旧维护会话，卡片先不画它。写进这份表的时刻值就是
+ * 「复活线」——之后只要这个会话还有更新的心跳（说明它真的又被驱动了，灯会转绿），
+ * 就把它从表里删掉，行自己回到列表里，用时按新回合从 0 起算（`started_at` 由后端刷新）。
+ *
+ * 不落盘，是故意的：重启本身就是一个「重新看一遍在跑什么」的时机，藏起来的历史没有价值。
+ * 判死（默认 3 分钟没心跳）仍会把它从后端摘掉，那时这张表里的键只会变成没人查的孤儿。
+ */
+const hiddenSessions = new Map<string, number>();
+
+/** 三击摘掉一行（见 hiddenSessions）：记下复活线，然后重画 */
+function hideSession(key: string) {
+  const s = sessions.find((x) => sessionRowKey(x.agent, x.session_id) === key);
+  hiddenSessions.set(key, s?.last_activity ?? Date.now());
+  render();
+}
+
+/** 主面板延迟打开的定时器（三击的第二下按下时挂上，见 mousedown） */
+let pendingPanelTimer = 0;
 
 const appEl = document.getElementById("app") as HTMLElement;
 
@@ -886,7 +919,20 @@ function currentRows(): Row[] {
   // 排序 + 挂树交给 api（与事件流的「运行中会话」区共用一份口径）：后端快照按
   // started_at 倒序平铺，直接用会让子代理与父行交错、看不出谁派生了谁。
   // 不截断：所有会话都展示（用户明确要求），卡片高度随行数增长
-  const list = sessionRows(sessions);
+  // 三击摘掉的会话：见到**更新的心跳**就撤销隐藏——「灯变绿 = 它又跑起来了」。
+  // 比隐藏时记下的 last_activity 更新，说明那个会话真的又被驱动了（不是快照重发旧值）。
+  // 用时不用手动清零：后端在新回合刷新 started_at，行回来就是从 0 起算的
+  for (const s of sessions) {
+    const k = sessionRowKey(s.agent, s.session_id);
+    const seen = hiddenSessions.get(k);
+    if (seen !== undefined && s.last_activity > seen) hiddenSessions.delete(k);
+  }
+  // 快照里已经没有的会话（判死摘掉 / 真的结束了）：黑名单里的键跟着作废，别让它无限长
+  if (hiddenSessions.size) {
+    const alive = new Set(sessions.map((s) => sessionRowKey(s.agent, s.session_id)));
+    for (const k of hiddenSessions.keys()) if (!alive.has(k)) hiddenSessions.delete(k);
+  }
+  const list = sessionRows(sessions).filter(({ session: s }) => !hiddenSessions.has(sessionRowKey(s.agent, s.session_id)));
   // 手动终止标记的过期：**还有活着的子代理引用这个父会话就不清**。
   //
   // 为什么不能按固定时长硬清：daemon 收到终态立刻摘掉父条目（`state.rs` 的 sessions.remove），
@@ -1201,7 +1247,8 @@ function render() {
               ? `<span class="elapsed" data-start="${startAt}">${fmtElapsed(Date.now() - startAt)}</span>`
               : `<span class="elapsed">—</span>`;
           return (
-            `<div class="row-item${cls}"${indent}${tip}>` +
+            // data-row-key：三击摘除靠它认人（= agent|session_id，与 hiddenSessions 同口径）
+            `<div class="row-item${cls}" data-row-key="${escapeHtml(sessionRowKey(r.agent, r.key))}"${indent}${tip}>` +
             mark +
             icon +
             `<span class="name">${escapeHtml(r.name)}</span>` +
@@ -1323,7 +1370,28 @@ appEl.addEventListener("mousedown", (e) => {
   const iconEl = (e.target as Element | null)?.closest?.(".agent-icon[data-agent]") as HTMLElement | null;
   // 开关开着时，图标上的第二下算「激活」（双击模式要的就是这一下），不算「打开主面板」
   const onIcon = !!iconEl && style.click_activate;
+  // 按在哪一行上（进行中的行才有 data-row-key）：三击摘除与「双击先等等」都要用它
+  const rowEl = (e.target as Element | null)?.closest?.(".row-item[data-row-key]") as HTMLElement | null;
+  // 三击：把这一行摘掉。灰灯却没在跑的行最碍眼，而它要等判死（3 分钟起）才自己走——
+  // 这是「我看过了，收起来」的手动出口。只摘视图，见 hideSession
+  if (e.detail >= 3 && rowEl && style.triple_click_hide) {
+    window.clearTimeout(pendingPanelTimer);
+    pendingPanelTimer = 0;
+    hideSession(rowEl.dataset.rowKey ?? "");
+    return;
+  }
   if (e.detail >= 2 && !onIcon) {
+    // 三击开关开着、又按在会话行上：先压一压再决定是双击（开主面板）还是三击（摘行）。
+    // 不压的话前两下已经把主面板弹出来了，第三下等于白点（用户报的「双击时间会跳到设置」就是这个动作）
+    if (rowEl && style.triple_click_hide) {
+      window.clearTimeout(pendingPanelTimer);
+      pendingPanelTimer = window.setTimeout(() => {
+        pendingPanelTimer = 0;
+        void api.showPanel().catch((err) => console.warn("打开主面板失败：", err));
+      }, TRIPLE_GAP_MS);
+      return;
+    }
+    window.clearTimeout(pendingPanelTimer);
     void api.showPanel().catch((err) => console.warn("打开主面板失败：", err)); // 双击：打开主面板（与托盘菜单「显示主窗口」同一条命令路径）
     return;
   }

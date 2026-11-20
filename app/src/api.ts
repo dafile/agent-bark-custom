@@ -435,6 +435,11 @@ export interface WidgetConfig {
   /** 点**完成行**的图标切窗口成功后，把这条通知一并关掉（省得再点 ×） */
   dismiss_on_activate: boolean;
   /**
+   * 在**进行中**的行上快速连点三下 → 把这一行从卡片上摘掉（只摘视图，不动后端）。
+   * 那个会话下次真有心跳就自动回来，用时从 0 起算。关掉后三击无副作用
+   */
+  triple_click_hide: boolean;
+  /**
    * 超过这么久没有新活动就把状态灯转灰、状态文字后标「静默 N 分」。
    * 行不消失（消失是判死，见 session.stale_after_sec）。0 = 不标记
    */

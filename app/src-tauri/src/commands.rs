@@ -311,6 +311,7 @@ struct WidgetPatch {
     click_activate: Option<bool>,
     activate_on_double: Option<bool>,
     dismiss_on_activate: Option<bool>,
+    triple_click_hide: Option<bool>,
     quiet_after_sec: Option<u64>,
     completed_keep: Option<u32>,
     completed_dismiss_sec: Option<u64>,
@@ -381,7 +382,10 @@ impl ConfigPatch {
             if let Some(v) = value.dismiss_on_activate {
                 current.widget.dismiss_on_activate = v;
             }
-            if let Some(v) = value.quiet_after_sec {
+            if let Some(v) = value.triple_click_hide {
+        current.widget.triple_click_hide = v;
+    }
+    if let Some(v) = value.quiet_after_sec {
                 // 上限 1 小时：更久的「静默」跟判死时长一个量级，不如写 0 关掉
                 current.widget.quiet_after_sec = v.min(3600);
             }
