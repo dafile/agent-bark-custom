@@ -763,7 +763,23 @@ onUnmounted(() => {
           <span class="track"></span>
         </label>
       </div>
-      <div class="hint mt-12">0 = 不标记；建议明显小于判死时长（默认 120 秒 / 600 秒）。</div>
+      <div class="hint mt-12">0 = 不标记；建议明显小于判死时长（默认 120 秒 / 180 秒）。</div>
+    </div>
+
+    <div class="group-title">状态灯</div>
+    <div class="card">
+      <div class="lamp-legend">
+        <span class="lamp-item"><i class="lamp-dot thinking"></i>在跑</span>
+        <span class="lamp-item"><i class="lamp-dot waiting"></i>等你确认</span>
+        <span class="lamp-item"><i class="lamp-dot completed"></i>完成</span>
+        <span class="lamp-item"><i class="lamp-dot failed"></i>失败</span>
+        <span class="lamp-item"><i class="lamp-dot quiet"></i>静默</span>
+      </div>
+      <div class="hint mt-12">
+        灰灯 = 这个会话已经超过上面「静默提醒」的秒数没有任何动静，但行还留在卡片上
+        （可能只是长工具在跑，或在等你确认）。想让它现在消失：在那个行上快点三下；
+        什么都不做的话，到「判死时长」它会自己移除。之后真有心跳回来，灯会重新变蓝并从 0 计时。
+      </div>
     </div>
 
     <div class="group-title">外观</div>
@@ -981,4 +997,25 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
 }
+
+.lamp-legend { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+.lamp-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text);
+}
+.lamp-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.lamp-dot.thinking { background: #4493f8; }
+.lamp-dot.waiting { background: #f0883e; }
+.lamp-dot.completed { background: #3fb950; }
+.lamp-dot.failed { background: #f85149; }
+.lamp-dot.quiet { background: #8b8b93; }
 </style>

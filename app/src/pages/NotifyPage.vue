@@ -541,20 +541,29 @@ onUnmounted(glowOffSafely);
 /* ---- 「屏幕光效」双子面板（macOS / Win11 设置的 inset grouped panel 套路）----
    每组一块比卡片亮/暗一档的圆角面板，组与组物理分开，比「标题 + 发丝线」的
    分组（VS Code 设置的做法）区分更强 */
-.glow-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
+/* 1fr 1fr 的隐式最小尺寸是 min-content：下拉里「矩阵雨」这类长选项会把右列顶出
+   窗口，整个「全屏特效」面板（总开关 + 时长/轮数）被裁在可视区之外——用户因此
+   以为全屏特效是关着的，实际它开着并在每次触发时放全屏特效。minmax(0,1fr) +
+   min-width:0 才是真正可收缩的两列；窄窗口直接堆成一列，谁也别想被裁掉。 */
+.glow-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin-top: 16px; }
+@media (max-width: 860px) {
+  .glow-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .glow-panel {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 12px 14px 14px;
+  min-width: 0;
 }
+.glow-panel select { min-width: 0; max-width: 100%; }
 /* 浅色下面板底用极浅灰而不是 panel-2（#e9e9ee 一摞灰太深、压过卡片），
    对齐 macOS 浅色分组的 #f5f5f7 观感 */
 :root[data-theme="light"] .glow-panel { background: #f5f5f8; }
 .panel-title { font-size: 13px; font-weight: 600; }
 .glow-rows { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 /* 状态名 4 个字：标签列收窄到 52px（全局 field-label 的 96px 是给整页对齐用的） */
-.glow-rows .field-label { width: 52px; }
+.glow-rows .field-label { width: 52px; flex-shrink: 0; }
 /* 面板内的下拉用卡片底色：面板已是 panel-2，控件再同底就糊成一块（Fluent / macOS 通用做法） */
 .glow-panel select { background-color: var(--panel); }
 /* 节奏说明比状态名长，单独给行距；数字框沿用声音区那套 input-tiny（全局样式） */

@@ -844,6 +844,12 @@ fn push_or_create(app: &AppHandle, cfg: &GlowConfig, p: &GlowPayload) {
         return;
     }
     if edge_labels(app).is_empty() {
+        if !p.edge && !p.fullscreen {
+            // 两个通道都不亮（典型：某个状态的边缘与全屏都选了「无」）：不建窗。
+            // 为一次「什么都不该出现」铺一层全屏透明层，建窗那一下会被合成器采到，
+            // 看起来就是屏幕上闪一下——用户实测「没开思考光效，发起会话时却闪」。
+            return;
+        }
         // 懒创建：这一次建窗**是**某次颜色触发的产物，注入的初始态允许放雾散。
         // 顶部模式注入 edge_view：条带窗口不背特效通道——raw p 的 fullscreen
         // 会让 #burst 在条带里播一次，emit 随后摘掉也来不及（动画已经启动）
