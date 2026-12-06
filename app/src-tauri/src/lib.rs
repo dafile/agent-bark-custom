@@ -231,6 +231,10 @@ pub fn run() {
                     loop {
                         tokio::time::sleep(INTERVAL).await;
                         glow::keep_topmost(&handle, &topmost_state);
+                        // 悬浮窗自愈：桌面级事件（RDP 重连 / 显示器热插拔 / 合成器重置）
+                        // 会把窗口连同托盘图标一起弄丢，配置却还开着。没有这一步时
+                        // 只能杀进程重启（2026-12-06 事故）。内部有限流，见 widget.rs。
+                        widget::ensure_alive(&handle, &topmost_state);
                     }
                 });
             }

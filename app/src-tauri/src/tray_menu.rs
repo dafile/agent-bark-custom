@@ -184,6 +184,92 @@ fn monitor_at(app: &AppHandle, cursor: PhysicalPosition<f64>) -> Option<tauri::M
     }
 }
 
+// ---- 托盘图标自愈 -----------------------------------------------------------
+//
+// tray-icon 0.24 的 Windows 实现自己在 `tray_icon_app` 窗口过程里处理
+// `TaskbarCreated`（源码 platform_impl/windows/mod.rs：`_ if msg ==
+// *S_U_TASKBAR_RESTART` → NIM_DELETE + NIM_ADD 各一遍），并已用
+// `ChangeWindowMessageFilterEx` 放行这条消息。所以图标丢了不用我们重建，
+// 只要**替 Explorer 把这条广播补发一次**就行。
+//
+// 为什么需要补发：Explorer 真的重启会自己广播 TaskbarCreated，但「RDP 断连
+// 重连」「DWM / 合成器重置」这类事件不会——任务栏窗口还在，图标注册状态却
+// 没了，托盘上留一个点了没反应的幽灵图标（2026-12-06 事故现场）。那种情况下
+// 图标和悬浮窗往往一起消失，所以由 widget::ensure_alive 在检测到窗口丢失时
+// 顺手调一次。
+
+#[cfg(target_os = "windows")]
+mod tray_host {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(
+            cb: Option<unsafe extern "system" fn(isize, isize) -> i32>,
+            lparam: isize,
+        ) -> i32;
+        fn GetClassNameW(hwnd: isize, buf: *mut u16, len: i32) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn RegisterWindowMessageW(name: *const u16) -> u32;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcessId() -> u32;
+    }
+
+    struct Ctx {
+        me: u32,
+        msg: u32,
+        hits: u32,
+    }
+
+    unsafe extern "system" fn cb(hwnd: isize, lparam: isize) -> i32 {
+        let ctx = &mut *(lparam as *mut Ctx);
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != ctx.me {
+            return 1;
+        }
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if n <= 0 {
+            return 1;
+        }
+        if String::from_utf16_lossy(&buf[..n as usize]) == "tray_icon_app" {
+            let _ = PostMessageW(hwnd, ctx.msg, 0, 0);
+            ctx.hits += 1;
+        }
+        1
+    }
+
+    /// 给本进程的托盘宿主窗口补发 TaskbarCreated（多实例同名类，按 pid 过滤）。
+    pub fn poke() -> u32 {
+        unsafe {
+            let name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+            let msg = RegisterWindowMessageW(name.as_ptr());
+            if msg == 0 {
+                return 0;
+            }
+            let mut ctx = Ctx { me: GetCurrentProcessId(), msg, hits: 0 };
+            EnumWindows(Some(cb), &mut ctx as *mut Ctx as isize);
+            ctx.hits
+        }
+    }
+}
+
+/// 请 tray-icon 把托盘图标重新注册一遍（图标丢失后的自愈，见上方注释）。
+/// 非 Windows 平台是空操作。
+pub fn force_reregister() {
+    #[cfg(target_os = "windows")]
+    {
+        let hits = tray_host::poke();
+        if hits > 0 {
+            tracing::info!("已请 {hits} 个托盘宿主窗口重新注册图标");
+        } else {
+            tracing::warn!("未找到托盘宿主窗口，图标无法自行恢复");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

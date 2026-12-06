@@ -18,6 +18,7 @@
 use crate::state::{read, AppState};
 use bark_core::WidgetConfig;
 use serde::Serialize;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -217,7 +218,7 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
         }
         if !exists {
             let cfg = read(&state.config).widget.clone();
-            if let Err(e) = create(&app, &cfg) {
+            if let Err(e) = create(&app, &cfg, &state) {
                 tracing::warn!("悬浮窗创建失败: {e}");
             }
             return;
@@ -233,6 +234,37 @@ pub fn sync(app: &AppHandle, state: &Arc<AppState>) {
     }) {
         tracing::warn!("悬浮窗同步失败（主线程不可用？）: {e}");
     }
+}
+
+/// 悬浮窗自愈：配置开着、窗口却不见了，就按记住的位置重建。
+///
+/// 窗口可能在我们完全没参与的情况下消失——RDP 断连重连、显示器热插拔、DWM /
+/// 合成器重置、WebView2 宿主被系统回收。[`sync`] 只在启动和配置变化时跑，没有
+/// 兜底时窗口就永久没了：2026-12-06 那次「悬浮窗不见了、右击托盘也没反应」
+/// 就是这个状态，最后只能杀进程重启。巡检挂在 lib.rs 的 5 秒循环里。
+///
+/// 顺手把托盘图标重新注册一遍：能让悬浮窗消失的桌面级事件（Explorer 重建、
+/// 会话重连）通常也会把托盘通知图标弄丢，两个症状同源。
+///
+/// 限流 30 秒：WebView2 真坏了的时候别每 5 秒重试一次、把日志刷满。
+pub fn ensure_alive(app: &AppHandle, state: &Arc<AppState>) {
+    if !read(&state.config).widget.enabled {
+        return;
+    }
+    if app.get_webview_window(WIDGET_LABEL).is_some() {
+        return;
+    }
+    const RETRY_MS: i64 = 30_000;
+    static LAST_TRY: AtomicI64 = AtomicI64::new(0);
+    let now = chrono::Utc::now().timestamp_millis();
+    let last = LAST_TRY.load(Ordering::Relaxed);
+    if last != 0 && now - last < RETRY_MS {
+        return;
+    }
+    LAST_TRY.store(now, Ordering::Relaxed);
+    tracing::warn!("悬浮窗窗口丢失，按记住的位置重建");
+    sync(app, state);
+    crate::tray_menu::force_reregister();
 }
 
 /// 从未放置过（x/y = -1，文档哨兵）时的默认位置：主显示器右上角
@@ -286,15 +318,43 @@ fn has_saved_position(cfg: &WidgetConfig) -> bool {
     cfg.x != -1.0 || cfg.y != -1.0
 }
 
-fn create(app: &AppHandle, cfg: &WidgetConfig) -> tauri::Result<()> {
+/// 位置夹回所在屏：屏分辨率变了、显示器被拔掉、用户把卡片拖到屏边缘外时，
+/// 记录里可能留下屏外坐标（含负数）。夹回工作区，返回可直接落位的逻辑坐标。
+///
+/// 建窗与「前端上报位置」两条写路径共用同一口径，避免一边夹一边不夹。
+pub fn clamp_position(app: &AppHandle, x: f64, y: f64) -> (f64, f64) {
+    let (mx, my, mw, mh) = monitor_containing(app, x, y);
+    (
+        x.clamp(mx, (mx + mw - CARD_W).max(mx)),
+        y.clamp(my, (my + mh - IDLE_H).max(my)),
+    )
+}
+
+fn create(app: &AppHandle, cfg: &WidgetConfig, state: &Arc<AppState>) -> tauri::Result<()> {
     // 主线程操作标记：WebView2 建窗是最慢的一步（首次可能几秒），卡死时要点得出名字
     let _op = crate::watchdog::enter_op("widget::create");
     // 记住的位置；没放置过则用主屏右上角
     let (px, py) = if has_saved_position(cfg) { (cfg.x, cfg.y) } else { default_position(app) };
-    let (mx, my, mw, mh) = monitor_containing(app, px, py);
     // 位置夹回所在屏（屏分辨率变了不至于整卡落在屏外）
-    let x = px.clamp(mx, (mx + mw - CARD_W).max(mx));
-    let y = py.clamp(my, (my + mh - IDLE_H).max(my));
+    let (x, y) = clamp_position(app, px, py);
+    // 记录里的坐标是脏的（屏外 / 负数）就就地修好落盘：否则配置里一直留着
+    // 超出工作区的值，每次启动都要夹一遍，用户看配置也莫名其妙（2026-12-06
+    // 事故里 config 留着 x=-8）。只修「已放置过」的位置——哨兵 (-1,-1) 表示
+    // 从未放置，默认位置每次现算，不该写成用户的选择。
+    if has_saved_position(cfg) && ((x - cfg.x).abs() > 0.5 || (y - cfg.y).abs() > 0.5) {
+        let state = state.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = crate::state::lock(&state.config_write);
+            let mut fixed = crate::state::write(&state.config);
+            fixed.widget.x = x;
+            fixed.widget.y = y;
+            if let Err(e) = fixed.save(&state.config_path) {
+                tracing::warn!("修正悬浮窗坐标失败: {e:#}");
+            } else {
+                tracing::info!("悬浮窗坐标已夹回屏幕（x={x}, y={y}）");
+            }
+        });
+    }
     let init = serde_json::to_string(&WidgetInit {
         x,
         y,

@@ -503,8 +503,17 @@ pub async fn save_config(
 /// 只写 widget 段、不走页面分区保存：位置上报与用户在主窗口的编辑并发，
 /// 整份落盘会互相覆盖。口径见 widget.rs 模块注释（x/y = 卡片左上角，逻辑像素）。
 #[tauri::command]
-pub async fn save_widget_position(webview: Webview, state: State<'_, Arc<AppState>>, x: f64, y: f64) -> Result<(), String> {
+pub async fn save_widget_position(
+    app: AppHandle,
+    webview: Webview,
+    state: State<'_, Arc<AppState>>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
     require_window(&webview, WIDGET_ONLY)?;
+    // 位置夹回工作区再落盘：拖动到屏幕边缘外时前端报的是真实（可能为负的）坐标，
+    // 原样存进去就留下永远在屏外的记录（2026-12-06 事故里 config 是 x=-8）。
+    let (x, y) = crate::widget::clamp_position(&app, x, y);
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         ensure_config_writable(&state)?;
