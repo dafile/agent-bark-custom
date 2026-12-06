@@ -1,7 +1,7 @@
 {
   "name": "agent-bark-ui",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.7-custom.1",
   "type": "module",
   "scripts": {
     "dev": "vite",

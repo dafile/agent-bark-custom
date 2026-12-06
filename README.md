@@ -1,90 +1,163 @@
-# agent-bark
+# Agent Bark · 悬浮窗定制版
 
-**让 AI 编程助手主动「叫」你回来** —— agent-bark 是一个运行在本机的守护程序，接入各类 AI 编程 Agent（Claude Code、Codex、OpenCode、Qoder 等），在 Agent **需要确认、等待输入、任务完成、任务失败** 时通过屏幕光效、状态音效、Bark 推送或 Webhook 第一时间通知你，让你可以放心切走窗口去干别的。
+<p align="center">
+  <img src="doc/screenshots/widget.png" width="252" alt="悬浮窗">
+</p>
 
-## 支持的 Agent
+<p align="center">
+  <b>把「哪个 Agent 还在跑、跑了多久、谁刚干完」压在一张 240px 宽的小卡片里</b><br>
+  <sub>v0.1.7-custom.1 · Windows 单文件 · 不装、不改系统</sub>
+</p>
 
-| Agent | 接入方式 |
-| --- | --- |
-| Claude Code | [Hook](doc/agent-integration.md#1-claude-code) |
-| TraeCode | [Hook](doc/agent-integration.md#2-traecode) |
-| CodeBuddy | [Hook](doc/agent-integration.md#3-codebuddy) |
-| Qoder（含国内版 Qoder CN） | [Hook](doc/agent-integration.md#4-qoder国际版--国内版-qoder-cn) |
-| Codex | [Hook](doc/agent-integration.md#5-codex) |
-| ZCode | [Hook](doc/agent-integration.md#6-zcode) |
-| OpenCode | [插件](doc/agent-integration.md#7-opencode插件型) |
-| DeepSeek Harness | [插件](doc/agent-integration.md#8-deepseek-harness插件型) |
-| WorkBuddy | [Watch](doc/agent-integration.md#9-workbuddy监控型--非官方) |
-| TraeWork | [Watch](doc/agent-integration.md#10-traework监控型--非官方) |
-| Gemini CLI | [Hook](doc/agent-integration.md#11-gemini-cli) |
-| Qwen Code | [Hook](doc/agent-integration.md#12-qwen-code) |
-| Factory Droid | [Hook](doc/agent-integration.md#13-factory-droid) |
-| Grok CLI（Grok Build） | [Hook](doc/agent-integration.md#14-grok-cligrok-build) |
-| Cursor | [Hook](doc/agent-integration.md#15-cursor) |
-| Copilot CLI | [Hook](doc/agent-integration.md#16-copilot-cli) |
-| Antigravity | [Hook](doc/agent-integration.md#18-antigravity) |
-| Kimi Code | [Hook](doc/agent-integration.md#19-kimi-code) |
-| Kimi Work | [Watch](doc/agent-integration.md#20-kimi-work监控型--非官方) |
-| 豆包工作（DoubaoWork） | [Watch](doc/agent-integration.md#21-豆包工作监控型--非官方) |
+---
 
-> **每种 agent 的配置路径、注册事件、需要你在应用侧做的动作（信任/重启）以及排障步骤，见 [doc/agent-integration.md](doc/agent-integration.md)。**
+## 这是什么
 
-## 功能特性
+[Agent Bark](https://github.com/DashingMonkey/agent-bark) 是一个盯 AI 编码 Agent 的桌面小工具：
+它从各家 Agent 的 hook / 日志里收事件，把「谁在跑、跑到哪一步、谁跑完了」即时推到一块常驻的悬浮窗上。
 
-- **屏幕光效**：agent 运行时在屏幕最外圈亮起光带，切走窗口也能从余光看到状态——**思考色**=运行中、**等待色**=等你确认或输入、**完成色**·停留后淡出=完成、**失败色**=意外终止（失败或心跳超时判死）；**手动中止**（你自己按的停止）不亮失败色也不亮完成色——没有别的 agent 在跑时直接收起光效。透明 + 点击穿透 + 不抢焦点；「通知」页的屏幕光效可选**生效显示器**（逐块屏或全部，自动列出分辨率）、**边缘光效 / 全屏特效按状态各选类型**（思考 / 等待 / 完成 / 失败 四行各选「无 / 呼吸 / 流光」与「无 / 雾散 / 扫描」，全屏在每次颜色亮起时整屏补放、多会话并行时按事件角色补放），并可就地预览调参（思路参考 [EdgeGlow](https://github.com/vector4wang/EdgeGlow)）
-- **状态音效**：思考 / 等待 / 完成 / 失败四个状态各自可选一个内置音效与播放次数（默认全部不响；8 种 CC0 素材随应用分发、响度已统一，不依赖系统提示音），「通知」页里一键试听；托盘「静音」与免打扰时段内同样不响
-- **桌面悬浮窗**：常驻小卡片显示当前活动会话（四态状态与事件流、光效同口径），按住拖动、右键固定位置 / 关闭、双击唤出主面板；显示项可逐项关闭（名称 / 状态文字 / 已用时 / 状态灯 / 完成时刻，全关后只剩 agent 图标），已完成的会话在下方独立分区驻留（绿点 + 完成时刻 + 用时，可手动 × 关闭或定时自动关闭）；背景有 8 种预设色与不透明度
-- **第三方通知**：Bark（iOS）、通用 Webhook（飞书 / 企微 / 钉钉 / ntfy / Server酱 等，模板可自定义）
-- **通知规则引擎**：聚合窗口（同 Agent 同类事件合并）、免打扰时段（如 `23:00-08:00`，可跨零点）
-- **离线兜底**：daemon 未运行时，hook 把事件落盘到 `pending.jsonl`；daemon 启动后自动补投（限 1 小时内、500 条）
-- **安全设计**：事件服务仅监听 `127.0.0.1`，随机 token 常量时间比较鉴权；hook 进程永远退出码 0、读 stdin 带超时，绝不阻塞 Agent
-- **托盘常驻**：启动不弹面板，只有双击悬浮窗、双击托盘图标或托盘右键菜单能唤出主面板（**唯一例外**：本机一个 agent 都没接上时，启动会直接弹出面板并停在「Agents 接入」页引导接入）；托盘菜单为自绘样式（与悬浮窗右键菜单同一套），含显示主窗口、重置流光、静音（静音时事件仍入历史）、退出；关闭窗口隐藏到托盘、开机自启、单实例，GUI 内可查看事件流
+**本仓库不是上游官方仓库**，是我在自己日常用法上改出来的一个 fork，基线是上游 **v0.1.7**（2026-10）。
+上游后来发布的 0.1.8 ~ 0.1.11 重构了悬浮窗（改成固定 280px + 内部滚动 + 靠边隐藏），
+而我要的是「卡片随内容伸缩、完成项单独分区、文字可以整片关掉」那一套，所以**没有跟上游合并**，
+在这条基线上继续加功能。差异见下面的「相对上游做了什么」。
 
-## 安装与构建
+> 只在这个仓库发自己的构建：不改上游、不占用上游的更新通道。
+> 应用内的「检查更新」仍指向上游 release 页，**不会**自动下载覆盖本版本。
 
-环境要求：[Node.js](https://nodejs.org/) + [pnpm](https://pnpm.io/)、[Rust](https://rustup.rs/)（stable）；Windows 构建需 Visual Studio C++ 构建工具。
+## 相对上游做了什么
 
-```bat
-build.bat
-```
+### 悬浮窗
 
-产物为 NSIS 安装器，位于 `target\release\bundle\nsis\`。
+- **五项显示开关彼此独立**：名字 / 状态文字 / 已用时长 / 状态灯 / 完成时刻。
+  全关 = 只剩「Agent 图标 + 状态灯」两列，卡片窄到 81px。
+- **已用时长**：进行中的行逐秒走；格式五档可选（`1:01` / `1′01` / `61秒` / `1分1秒` / `1m01s`）。
+- **完成项单独分区**：完成的行不会立刻消失，而是落到卡片底部独立区，
+  状态灯转绿、显示**完成时刻**（`13:44`）与**定格时长**（`9:46`），带分区台阶线、整行淡化与入场光效。
+- **完成通知可关**：鼠标靠近时行尾浮现 `×` 手动关闭；也可以在设置里给一个定时自动关闭时长；
+  未关闭又继续对话的会话会自动恢复成常驻行，时长从 0 重新计。
+- **8 种背景预设 + 分项不透明度**：跟随主题 / 纯白 / 纯黑 / 石墨 / 极光 / 晚霞 / 森林 / 自定义色；
+  背景、文字、图标、状态灯、次要文字各自独立滑动条，窗口本身是透明的（可把背景拉到最淡）。
+- **单击 / 双击激活**：点行内 Agent 图标把它的窗口提到前台，两种点法自选；
+  激活后是否顺手关掉这条完成通知也可选。
+- **三击收行**：灰灯却没在跑的行最碍眼，连点三下把它从卡片上摘掉；它真有心跳就自己回来。
+- **右键菜单**：固定位置 / 关闭悬浮窗；卡片收缩时窗口会临时撑宽，菜单不再被裁。
 
-构建脚本会先运行前端类型检查、页面保存回归测试、解密探针测试和 Rust 全量测试（含生成插件的模拟测试），任一步失败即停止打包。首次运行会额外编译测试目标，后续可复用编译缓存。
+### 会话与判死
 
-单独运行检查（从仓库根目录）：
+- **判死改看「窗口证据」而不是进程名**：Windows 上 `ChatGPT.exe` / `codex.exe` 常常十几个进程常驻，
+  按进程名判断永远「还活着」。改成扫描该 Agent 的真实可见窗口（标题别名也认，例如 Codex 的窗口标题是 `ChatGPT`）。
+- **静默标记**：超过 `quiet_after_sec` 没新活动 → 状态灯转灰 + 「静默 N 分」，行不消失；
+  超过判死阈值才摘除（默认 3 分钟，`session.stale_after_sec` 可调）。
+- **设置页状态灯图例**：五色含义（进行中 / 待确认 / 已完成 / 失败 / 静默）直接写在设置里。
+
+### 通知与界面
+
+- **光效可配**：边缘光效 / 全屏特效各自选类型，一轮时长 1–10 秒、重复 1–20 轮；
+  两个通道都不亮时不创建覆盖窗（少一次无意义的闪）。
+- 设置页修掉了「下拉长选项把整块设置顶出窗口」的布局问题，窄窗口下自动变单列。
+- 悬浮窗自愈：显示器变化 / 分辨率改变后坐标夹回屏幕内，托盘图标重注册。
+
+## 截图
+
+| | |
+|---|---|
+| **悬浮窗**（4 条在跑 + 5 条已完成）<br><img src="doc/screenshots/widget.png" width="220"> | **关于页**（自定义版本号）<br><img src="doc/screenshots/about.png" width="380"> |
+| **悬浮窗设置**<br><img src="doc/screenshots/settings-widget.png" width="380"> | **通知 / 光效设置**<br><img src="doc/screenshots/settings-notify.png" width="380"> |
+
+<p align="center"><img src="doc/screenshots/settings-agents.png" width="620" alt="Agents 接入"></p>
+
+## 快速开始
+
+1. 到 [Releases](../../releases) 下载 `AgentBark.exe`。
+2. 双击运行，**不需要安装**（单文件，便携）。首次运行会在托盘出现图标，并弹出主面板。
+3. 主面板 → **Agents 接入** → 打开你用到的 Agent 开关（ZCode / Codex / Claude Code / Cursor / DeepSeekRuntime …），
+   按页面提示把对应 hook 写进那个 Agent 的配置文件（页面里给了文件路径与一键写入）。
+4. 主面板 → **悬浮窗** → 打开「启用悬浮窗」，然后按喜好调显示项、外观与完成分栏。
+5. 悬浮窗按住可拖动；右键有「固定位置 / 关闭悬浮窗」。
+
+> 端口默认 `36573`，配置里可以改。事件也可以通过
+> `POST http://127.0.0.1:<port>/event` 从任意脚本推（header 需要 `x-bark-token`，见配置里的 token）。
+
+## 数据目录
+
+全部落在 `%APPDATA%\agent-bark\`：
+
+| 文件 | 内容 |
+|---|---|
+| `config.json` | 配置（含悬浮窗位置、显示项、背景、完成项保留时长等） |
+| `seen-ids.jsonl` | 已处理事件 id（去重） |
+| `agent-bark.log` | 运行日志 |
+
+删掉整个目录 = 恢复出厂设置（会重新分配端口与 token）。
+
+## 悬浮窗配置速查
+
+设置页能改的都在 `config.json` 的 `widget` 段里；设置页保存是即时的，手改文件则重启生效。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 总开关 |
+| `x` / `y` | `-1` | 窗口位置（逻辑像素）；`-1` = 按默认右上角放置 |
+| `pinned` | `false` | 固定位置（不响应拖动） |
+| `show_name` | `true` | 显示名字 / 工作区标签 |
+| `show_state` | `true` | 显示状态文字 |
+| `show_elapsed` | `true` | 显示已用时长 |
+| `show_finished_at` | `true` | 完成行显示完成时刻 |
+| `show_dot` | `true` | 显示状态灯 |
+| `elapsed_format` | `"cn"` | `mmss` / `prime` / `seconds` / `cn` / `compact` |
+| `click_activate` | `true` | 点图标把 Agent 窗口提到前台 |
+| `activate_on_double` | `false` | 需要双击才激活 |
+| `dismiss_on_activate` | `true` | 激活完成行成功后顺手关掉该通知 |
+| `triple_click_hide` | `true` | 三击把进行中的行从卡片摘掉 |
+| `quiet_after_sec` | `120` | 多久没活动把灯转灰（0 = 不标记） |
+| `completed_keep` | `5` | 完成项最多保留几条（0 = 完成即消失） |
+| `completed_dismiss_sec` | `60` | 完成项驻留多久自动关闭（0 = 常驻到手动 ×） |
+| `done_dot` | `true` | 完成行也显示状态灯（绿） |
+| `done_dim` | `true` | 完成行整行淡化 |
+| `done_band` | `false` | 完成区显示分区台阶线 |
+| `completion_glow` | `true` | 新完成行入场光效 |
+| `completion_glow_sec` | `2` | 光效一轮时长（1–10 秒） |
+| `completion_glow_count` | `3` | 光效重复轮数（1–20） |
+| `bg` | `"auto"` | `auto` / `white` / `black` / `gray` / `aurora` / `sunset` / `forest` / `custom` |
+| `bg_opacity` | `0.92` | 背景不透明度（0.2–1.0；拉低即「透明悬浮窗」） |
+| `text_opacity` / `icon_opacity` / `dot_opacity` | `1.0` | 文字 / 图标 / 状态灯各自的不透明度 |
+| `faint_opacity` | `0.5` | 次要文字（时长 / 完成时刻）亮度 |
+| `bg_custom` | `"#1d1d20"` | 自定义背景色（`bg = custom` 时生效） |
+| `font_size` | `12` | 字号（9–14） |
+| `font_color` | `""` | 字体色；空 = 跟随主题 |
+
+判死阈值在 `session.stale_after_sec`（默认 180 秒），也可以设环境变量 `BARK_STALE_AFTER_MS` 覆盖。
+
+## 从源码构建
+
+需要 Windows + Rust（MSVC 工具链）+ Node 20+ + WebView2 Runtime（Win10/11 通常已自带）。
 
 ```powershell
-cargo test --workspace --all-targets
-pnpm --dir app typecheck
-pnpm --dir app test
-pnpm --dir app test:tools
-```
-
-升级后如果 Agents 页提示 DeepSeek Harness 插件已更新，请重启正在运行的 dsh。磁盘插件更新不会替换其内存中的旧代码；旧插件与新 daemon 混用时，回答提问后可能仍显示等待，直到后续真实活动或回合结束。
-
-手动构建 / 开发模式：
-
-```powershell
-cd app
 pnpm install
-pnpm tauri build   # 打包
-pnpm tauri dev     # 开发模式
+# 前端产物（内嵌进 exe，必须带上 custom-protocol 才不会被当成 dev 预览）
+cd app; node node_modules/vite/bin/vite.js build; cd ..
+# 后端
+cd app/src-tauri
+cargo build --release --features custom-protocol
 ```
 
-## 配置
+产物在 `app/src-tauri/target/release/AgentBark.exe`（单文件，约 19 MB）。
 
-配置文件在平台配置目录（Windows `%APPDATA%\agent-bark\config.json`），一般通过 GUI 修改，也可手工编辑：端口与鉴权 token、状态音效、聚合窗口、免打扰时段、子代理过滤、Bark / Webhook 渠道、各 agent 开关、流光参数、悬浮窗（显示项、完成分区、背景）。
+> 直接 `cargo build --release` 会在 workspace 根失败：`build.rs` 会检查 `custom-protocol` feature，
+> 缺了就用 devUrl 且不内嵌前端资源。
 
-完整字段说明、Webhook 模板占位符、流光状态推导规则见 **[doc/configuration.md](doc/configuration.md)**。
+## 已知限制
 
-## 文档
+- **Windows 毛玻璃（acrylic / mica）在透明窗口上只会变成纯色**：`DwmSetWindowAttribute` 与
+  `SetWindowCompositionAttribute` 对带 `WS_EX_LAYERED` 的透明窗口不合成背景模糊；
+  远程桌面 / 某些虚拟机会话下 DWM 直接不做透明合成。所以这里的「透明」是**真·半透明**（背景色带 alpha），
+  不是系统模糊。真模糊需要抓屏软件合成，代价是闪烁，已放弃（见 git 历史里的 revert）。
+- 悬浮窗是 **无边框、不吃焦点** 的置顶小窗，不能放进任务栏，也不响应 Alt+Tab（这是刻意的）。
+- 判死依赖窗口扫描：某些 Agent 关掉界面后仍挂着隐藏宿主窗，此时不会被判死，只能靠三击手动收。
+- 只支持 Windows。
 
-| 文档 | 内容 |
-| --- | --- |
-| [doc/agent-integration.md](doc/agent-integration.md) | 每种 agent 的接入方法、注册事件、应用侧动作、通用排查清单、探针验证法 |
-| [doc/configuration.md](doc/configuration.md) | 配置字段、流光状态推导、项目结构、开发说明 |
+## 致谢 / 许可
 
-## License
-
-MIT
+上游 [DashingMonkey/agent-bark](https://github.com/DashingMonkey/agent-bark) 是原作者的作品，
+本仓库只是在其 v0.1.7 源码上的个人修改，沿用上游许可（见 [LICENSE](LICENSE)）。
+如果你只是想要一个稳定的成品，建议用上游官方版本；这里的改动都是按我自己的用法长出来的。

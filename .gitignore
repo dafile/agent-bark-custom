@@ -7,6 +7,7 @@ node_modules/
 **/node_modules/
 app/dist/
 dist/
+build/
 .pnpm-store/
 .vite/
 
@@ -17,11 +18,21 @@ app/src-tauri/target/
 # 本地离线构建环境（本机 TLS 不通时用本地 registry 编译，见 .cargo-home/*.ps1）
 .cargo-home/
 
-# 沙箱/调试临时产物
+# 沙箱 / 调试临时产物
 app/vite-sandbox-patch.mjs
 *.log
+
 # 临时校验产物（截图、mockup、一次性脚本；本地放 .tmp-*/ 下，不入库）
 .tmp-*/
+
+# Python
+__pycache__/
+*.pyc
+
+# 构建产物不留在仓库里（发布资产走 GitHub Release）
+*.exe
+*.zip
+*.pdb
 
 # OS
 .DS_Store
@@ -31,8 +42,6 @@ desktop.ini
 # Local
 *.bak
 *.tmp
-# 本地快速打包脚本（个人用，不入库；发版用 build.bat）
-build-quick.bat
 .env
 .env.local
 
